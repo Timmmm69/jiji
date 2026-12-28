@@ -57,6 +57,12 @@ function accept(c, input) {
   const note = reason(c, input)
   const line = c.db.prepare(saleLines + ' AND l.variantId=?').get(saleId, variantId)
   if (!line) c.fail('NOT_FOUND')
+  // A pending customer claim owns the intake. The counter must not receive
+  // the same item independently and strand an approved claim.
+  if (c.db.prepare(`SELECT 1 FROM trade_sales s JOIN trade_fulfillment f ON f.orderId=s.orderId
+    WHERE s.id=? AND json_extract(f.data,'$.claim.variantId')=?
+      AND json_extract(f.data,'$.claim.stage') IN ('requested','approved','received')`)
+    .get(saleId,variantId)) c.fail('INVALID_STATE')
   if (input.expectedReturned !== undefined &&
       positive(c, input.expectedReturned, 'expectedReturned', 100000, 0) !== line.returned)
     c.fail('CONFLICT', { variantId, returned: line.returned })
@@ -65,8 +71,10 @@ function accept(c, input) {
 }
 
 function pending(c) {
-  const items = c.db.prepare(`SELECT id returnId,variantId,title,qty FROM trade_returns
-    WHERE decision IS NULL ORDER BY at,rowid`).all().map(row => ({ ...row }))
+  const items = c.db.prepare(`SELECT r.id returnId,r.variantId,r.title,r.qty,coalesce(r.orderId,s.orderId) orderId
+    FROM trade_returns r LEFT JOIN trade_sales s ON s.id=r.saleId
+    WHERE r.decision IS NULL ORDER BY r.at,r.rowid`).all()
+    .map(({orderId,...item}) => orderId?{...item,orderId}:item)
   return { items }
 }
 

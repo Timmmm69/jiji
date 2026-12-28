@@ -14,9 +14,24 @@ CREATE INDEX IF NOT EXISTS goods_by_series ON goods_variants(seriesId);
 CREATE TABLE IF NOT EXISTS goods_seed (name TEXT PRIMARY KEY) STRICT;
 `
 
-const select = 'SELECT v.id,v.seriesId,s.title,s.brand,s.categoryId,s.kind,v.description,v.label,v.attrs,v.price,v.published,v.version,s.seriesCover,v.variantCover FROM goods_variants v JOIN goods_series s ON s.id=v.seriesId'
+const select = `SELECT v.id,v.seriesId,s.title,s.brand,s.categoryId,s.kind,v.description,v.label,v.attrs,v.price,v.published,v.version,s.seriesCover,v.variantCover,
+  v.id AS sku,d.publishedAt,COALESCE(d.note,'') AS note,COALESCE(d.extras!='[]',0) AS hasExtras,COALESCE(g.thumb,h.thumb) AS thumb,COALESCE(g.count,h.count,0) AS imageCount,
+  CASE WHEN g.entity IS NOT NULL THEN 'variant' WHEN h.entity IS NOT NULL THEN 'series' END AS imageScope
+  FROM goods_variants v JOIN goods_series s ON s.id=v.seriesId
+  LEFT JOIN goods_details d ON d.variantId=v.id
+  LEFT JOIN goods_gallery g ON g.entity='variant:'||v.id
+  LEFT JOIN goods_gallery h ON h.entity='series:'||v.seriesId`
 const product = r => r ? { ...r, attrs: JSON.parse(r.attrs), published: Boolean(r.published) } : null
-export const get = (c,id) => typeof id === 'string' ? product(c.db.prepare(select+' WHERE v.id=?').get(id)) : null
+export function get(c,id,withImages=false) {
+  const item=typeof id === 'string' ? product(c.db.prepare(select+' WHERE v.id=?').get(id)) : null
+  if(withImages===true&&item?.imageScope){
+    const key=item.imageScope+':'+(item.imageScope==='series'?item.seriesId:id)
+    const frames=JSON.parse(c.db.prepare('SELECT body FROM goods_gallery WHERE entity=?').get(key).body)
+    item.images=frames.map(f=>f.image)
+    item.thumbs=frames.map(f=>f.thumb)
+  }
+  return item
+}
 export const all = c => c.db.prepare(select+' ORDER BY v.rowid').all().map(product)
 export const norm = s => s.normalize('NFKC').toLowerCase().replaceAll('ё','е').replace(/\s+/gu,' ').trim()
 
@@ -113,6 +128,8 @@ function change(c,p,field) {
     if (typeof p.published!=='boolean') invalid(c,'published')
     if (p.published && (!old.price || !category(c,old.categoryId).active)) c.fail('INVALID_STATE')
     c.db.prepare('UPDATE goods_variants SET published=?,version=version+1 WHERE id=?').run(Number(p.published),p.id)
+    if(p.published&&!old.published) c.db.prepare(`INSERT INTO goods_details(variantId,publishedAt) VALUES(?,?)
+      ON CONFLICT(variantId) DO UPDATE SET publishedAt=excluded.publishedAt`).run(p.id,c.now)
   }
   const item = get(c,p.id)
   c.audit('goods.'+field,p.id,{[field]:p[field],version:item.version})
@@ -143,12 +160,12 @@ function list(c,p) {
   for (const r of source) {
     const item = product(r)
     if (categoryId && categoryId!==item.categoryId) continue
-    if (query && !norm([item.title,item.brand,item.label,...Object.values(item.attrs)].join(' ')).includes(query)) continue
+    if (query && !norm([item.sku,item.title,item.brand,item.label,...Object.values(item.attrs)].join(' ')).includes(query)) continue
     if (filter==='unpriced' && item.price!=null || filter==='hidden' && item.published ||
         filter==='new' && (item.published || item.price!=null) ||
-        filter==='covered' && !item.seriesCover && !item.variantCover) continue
+        filter==='covered' && !item.seriesCover && !item.variantCover && !item.thumb) continue
     if (filter==='uncovered') {
-      if (item.seriesCover || item.variantCover || seen.has(item.seriesId)) continue
+      if (item.seriesCover || item.variantCover || item.thumb || seen.has(item.seriesId)) continue
       seen.add(item.seriesId)
     }
     if (filter==='low') {
@@ -159,10 +176,24 @@ function list(c,p) {
     results.push(item)
   }
   const items = results.slice(offset,offset+limit).map(item=>({...item,stock:item.stock??c.s.trade.stock(c,item.id)}))
+  const safe=c.mode!=='local'&&c.mode!=='closed'&&c.approved&&c.s.goods.channelSafe(c)
+  const extras=c.db.prepare('SELECT extras FROM goods_details WHERE variantId=?')
+  for(const item of items){
+    item.channelAllowed=safe&&c.allowedCategories.includes(item.categoryId)
+    if(c.can('content'))item.extras=item.hasExtras?JSON.parse(extras.get(item.id).extras):[]
+  }
   return {items,total:results.length}
 }
 
 export const actions = {
+  'goods.hideMany': {access:'publish',write:true,run:(c,{items})=>{
+    if(!Array.isArray(items)||!items.length||items.length>50||new Set(items.map(i=>i?.id)).size!==items.length) invalid(c,'items')
+    for(const row of items) {
+      if(!row||!current(c,row.id,row.version).published)c.fail('CONFLICT')
+      change(c,{id:row.id,version:row.version,published:false},'published')
+    }
+    return {count:items.length}
+  }},
   'goods.list': {access:'desk',write:false,run:list},
   'goods.save': {access:'content',write:true,run:(c,p)=>({product:save(c,p.product)})},
   'goods.price': {access:'price',write:true,run:(c,p)=>change(c,p,'price')},

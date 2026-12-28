@@ -1,5 +1,6 @@
 import { consent, open, validUser, asBuyer } from './policy.mjs'
 import { texts } from './texts.mjs'
+import { searchDue, matchMessage } from './search.mjs'
 
 const kinds = new Set(['order.created','order.reminder','order.agreed','order.changed',
   'order.dispatched','order.cancelled','order.expired','order.sold','saved.match'])
@@ -14,15 +15,16 @@ export function enqueue(c, event) {
   if (!pref?.enabled || !open(c)) return false
   const key = 'telegram.' + type
   const template = c.config.texts.bot[key] ?? c.config.texts.common[key] ?? texts[key].text
-  const payload = type === 'saved.match' ? { title: data.title }
+  const due=type==='saved.match'?searchDue(c.now,data.cadence,c.config.timezone):c.now
+  const payload = type === 'saved.match' ? { title: data.title,cadence:data.cadence }
     : { number: data.number, total: data.total, expiresAt: data.expiresAt, agreedAt: data.agreedAt }
-  const expires = urgent.has(type) ? Math.min(Date.parse(payload.expiresAt), c.now + day) : c.now + day
+  const expires = urgent.has(type) ? Math.min(Date.parse(payload.expiresAt), c.now + day) : due + day
   if (!(expires > c.now)) return false
   return c.db.prepare(`INSERT INTO telegram_outbox
     (id,user_id,type,entity,version,payload,template,revision,created,due,expires,at,consent_generation)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,type,entity,version) DO NOTHING`)
     .run(c.id(), userId, type, entityId, version, JSON.stringify(payload), template, c.config.version,
-      c.now, c.now, expires, c.now, pref.generation).changes === 1
+      c.now, due, expires, c.now, pref.generation).changes === 1
 }
 
 export function sameConsent(c, row) {
@@ -39,7 +41,7 @@ export function current(c, row) {
   const target = asBuyer(c, row.user_id)
   const service = row.type === 'saved.match' ? c.s.store : c.s.trade
   return service?.eventCurrent?.(target, { type: row.type, entityId: row.entity, version: row.version,
-    data: JSON.parse(row.payload), userId: row.user_id }) === true
+    data: JSON.parse(row.payload), userId: row.user_id, delivered:row.state==='sent' }) === true
 }
 
 export function render(c, row) {
@@ -62,6 +64,7 @@ export function render(c, row) {
   const config = { ...c.config, texts: { ...c.config.texts, bot: { [key]: row.template } } }
   const rendered = c.text(key, values, 'bot', config)
   const text = rendered.length > 4096 ? c.text(key, values, 'bot', { texts: { common: {} } }) : rendered
-  const route = row.type === 'saved.match' ? '#/saved' : '#/order/' + encodeURIComponent(row.entity)
+  if(row.type==='saved.match')return matchMessage(c,row,text)
+  const route = '#/order/' + encodeURIComponent(row.entity)
   return { text, route }
 }

@@ -9,6 +9,8 @@ export { enqueue, pump }
 export const services = { enqueue }
 
 const allowed = new Set(['session.get', 'catalog.search', 'catalog.alternatives', 'catalog.item', 'catalog.cart', 'saved.list',
+  'account.status','account.settings','account.preferences','account.complements','account.share','account.invite','account.accept','account.wallet','account.redeem','account.step',
+  'order.recipient','order.profile','order.saveProfile','order.clearProfile','account.phoneBegin','account.phoneRead',
   'saved.save', 'saved.favorite', 'saved.update', 'saved.delete', 'order.mine', 'order.get', 'order.change', 'order.create', 'order.recover'])
 const failure = code => ({ ok: false, error: { code, details: {} } })
 function reply(body) {
@@ -42,7 +44,7 @@ function authenticated(c, headers, body, env) {
 export function mini(shop, id, request) {
   if (!validUser(id)) return failure('UNAUTHORIZED')
   if (!isObject(request) || !allowed.has(request.action)
-      || (request.action === 'order.change' && request.input?.action !== 'cancel')) return failure('FORBIDDEN')
+      || (request.action === 'order.change' && !['cancel','acceptOffer','declineOffer','reduce','recipient','returnRequest'].includes(request.input?.action))) return failure('FORBIDDEN')
   const { action, input = {}, key } = request
   const result = shop.invoke(buyer(id, 'mini'), { action, input, key })
   if (action !== 'session.get' || !result.ok) return result

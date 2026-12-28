@@ -112,7 +112,10 @@ export function mount(root,ui) {
     if (ui.can('settings')) row.append(button(t(enabled?'disable':'enable'),()=>{
       send('source',{...src,enabled:!enabled},()=>loadList(),t('sourceChanged'),()=>run(loadList))
     }))
-    const block=node('div','ic-block',row)
+    const access=!open||!enabled?'Приём сообщений отключён':src.lastPost?
+      'Последнее сообщение · '+new Date(src.lastPost).toLocaleString('ru-RU',{timeZone:ui.config.timezone}):
+      'Источник разрешён. Ожидаем первое сообщение для проверки прав бота.'
+    const block=node('div','ic-block',row,note(access))
     if (open && enabled && ui.mode==='demo') {
       const text=dataField(t(categoryId==='tools'?'sampleTools':'sample'),true)
       text.maxLength=4096
@@ -132,7 +135,7 @@ export function mount(root,ui) {
     offset=target
     if (disposed) return
     const header=line(node('h2','',t('sources')),button(t('refresh'),()=>run(loadList)))
-    const parts=[header]
+    const parts=[header,note('При отключении источника старые черновики останутся для чтения. Даже после повторного включения их нельзя применить.')]
     if (!categories.length || !open) parts.push(note(t('closed')))
     else if (ui.mode==='demo') parts.push(note(t('demo')))
     if (categories.length && ui.can('settings')) parts.push(sourceForm(categories,sources))

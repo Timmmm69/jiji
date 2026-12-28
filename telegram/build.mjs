@@ -15,12 +15,15 @@ const modules = [
 const jobs = ['tgcloud/lib/jobs.js', 'tgcloud/tasks/shop.js', 'tgcloud/tasks/continueShop.js']
 const access = 'tgcloud/lib/cloud-access.js'
 const assets = [
-  'mini/serverless.mjs', 'mini/launch.mjs', 'mini/app.mjs', 'mini/style.css',
+  'store/fonts/inter-cyrillic-wght-normal.woff2', 'store/fonts/inter-latin-wght-normal.woff2',
+  'store/fonts/OFL.txt', 'store/fonts/SOURCE.txt',
+  'mini/serverless.mjs', 'mini/launch.mjs', 'mini/app.mjs', 'mini/phone.mjs', 'store/checkout.css', 'mini/style.css',
   'shared/base.css', 'shared/ui.mjs', 'store/index.mjs', 'store/style.css'
 ]
 const storeModules = new Set([
   './app.mjs', './art.mjs', './components.mjs', './model.mjs', './normalize.mjs',
-  './catalog.mjs', './item.mjs', './checkout.mjs', './account.mjs'
+  './catalog.mjs', './item.mjs', './checkout.mjs', './account.mjs', './gallery.mjs', './filters.mjs', './interaction.mjs',
+  './methods.mjs', './fulfillment.mjs', './engagement.mjs'
 ])
 const local = '<script type="module" src="/mini/local.mjs"></script>'
 const hosted = '<script src="https://telegram.org/js/telegram-web-app.js?65"></script>\n' +
@@ -32,7 +35,7 @@ function read(path) {
     file = join(file, component)
     if (lstatSync(file).isSymbolicLink()) throw new Error('Ссылка в дереве сборки: ' + path)
   }
-  return readFileSync(file, 'utf8')
+  return readFileSync(file, path.endsWith('.woff2') ? null : 'utf8')
 }
 
 // Keep the shared client and controller, but cut the independent website's
@@ -44,7 +47,7 @@ function client(path, source) {
       .replace(/^const identityChanges = .+$/m, '')
       .replace(/^  if \(!\['web'.+$/m, "  if (surface !== 'mini') throw new TypeError('surface')")
       .replace(/^  (?:const endpoint = .+|let csrf|let lastQueue = .+)$/gm, '')
-      .replace(/  async function send\(request\) \{[\s\S]*?(?=  async function call\()/, '')
+      .replace(/  async function send\(request(?:, signal)?\) \{[\s\S]*?(?=  async function call\()/, '')
       .replace('(transport ?? send)', 'transport')
       .replace(' || csrf !== session.csrf', '')
       .replace(/^ +(?:if \(identityChanges\.has\(action\)\) await refresh\(\)|csrf = (?:session\.csrf|undefined))$/gm, '')
@@ -52,6 +55,9 @@ function client(path, source) {
   if (path === 'store/account.mjs') {
     source = source.replace(/  s\.actions\.recovery=[\s\S]*?(?=  s\.copy=)/, '')
       .replace(/^  s\.actions\.copyCode=.*$/m, '')
+  }
+  if (path === 'store/engagement.mjs') {
+    return source.replace("ui.mode==='demo'?external('/mini/bot.html','Открыть демо-бота'):''", "''")
   }
   if (path === 'store/account.mjs' || path === 'store/checkout.mjs') {
     // Remove the web-only recovery controls as well as their handlers.

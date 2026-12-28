@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes,randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync,rmSync,writeFileSync,existsSync,readdirSync } from 'node:fs'
+import { mkdtempSync,rmSync,writeFileSync,existsSync,readdirSync,renameSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,17 +12,18 @@ import { newSession } from '../../server/core/auth.mjs'
 import { createMetrics } from '../../server/core/metrics.mjs'
 import { openInstall } from '../../server/core/install.mjs'
 import { createHttp } from '../../server/core/http.mjs'
+import { preset } from '../../public/store/methods.mjs'
 
 function temp(t) {
   const folder=mkdtempSync(join(tmpdir(),'shop-core-'))
   t.after(()=>rmSync(folder,{recursive:true,force:true,maxRetries:4}))
   return folder
 }
-function manage(command,folder,backup,password) {
+function manage(command,folder,backup,password,key) {
   return execFileSync(process.execPath,['scripts/manage.mjs',command],{
     cwd:fileURLToPath(new URL('../../',import.meta.url)),windowsHide:true,encoding:'utf8',stdio:'pipe',
     env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,SHOP_DATA_DIR:folder,
-      SHOP_BACKUP_FILE:backup,SHOP_OWNER_PASSWORD:password}
+      SHOP_BACKUP_FILE:backup,SHOP_OWNER_PASSWORD:password,SHOP_FULFILLMENT_KEY:key}
   })
 }
 test('checksummed migrations run once and roll back as a unit',t=>{
@@ -79,6 +80,96 @@ test('CLI demo, locked mode, owner persistence, live backup and isolated restore
     } finally { clone.close() }
   } finally { original.close() }
 })
+const buyer={id:'web:backup',role:'buyer',channel:'web'}
+const owner={id:'owner',role:'owner',channel:'desk'}
+const recipient={city:'Орёл',name:'Иван Примеров',phone:'+79000000001',address:'Тестовый адрес'}
+const profile={methodId:'door',recipient,version:0,consent:true}
+function call(shop,actor,action,input={}) {
+  const result=shop.invoke(actor,{action,input,key:randomUUID()})
+  assert.equal(result.ok,true,JSON.stringify(result.error))
+  return result.data
+}
+function prepareDelivery(shop) {
+  const {published:config,revision}=call(shop,owner,'settings.get')
+  if (shop.mode==='pilot') config.currency='EUR'
+  const way={...preset('cdek-door',profile.methodId),enabled:true,eta:'Завтра',terms:'При получении'}
+  config.fulfillment={seller:'Продавец',support:'',bot:'',paused:false,methods:[way]}
+  return {revision:call(shop,owner,'settings.save',{config,revision}).revision,reason:'Условия получения'}
+}
+
+test('demo backup authenticates both record types, carries its sidecar and drops pending Telegram contacts',t=>{
+  let shop
+  t.after(()=>shop?.close())
+  const root=temp(t),dir=join(root,'demo'),dest=join(root,'copy'),file=join(root,'snapshot.sqlite')
+  const sidecar=join(dir,'shop.sqlite.fulfillment-key')
+  shop=openInstall(dir,{mode:'demo',ownerPassword:randomUUID(),env:{}})
+  shop.seed()
+  call(shop,owner,'settings.publish',prepareDelivery(shop))
+  assert.ok(existsSync(sidecar))
+  call(shop,buyer,'order.saveProfile',profile)
+  const c=shop.context(buyer)
+  const {id:variantId,price,version}=c.s.goods.all(c).find(p=>c.s.trade.stock(c,p.id).free>0)
+  const {order}=call(shop,buyer,'order.create',{...profile,termsVersion:2,fee:null,lines:[{variantId,price,version,qty:1}]})
+  shop.db.prepare('INSERT INTO telegram_phone VALUES(?,?,?,?)').run('tg:10001','challenge',Date.now()+90000,'+79000000000')
+  manage('backup',dir,file)
+  assert.ok(existsSync(file+'.fulfillment-key'))
+  assert.ok(shop.db.prepare('SELECT 1 FROM telegram_phone').get())
+  shop.close();shop=null
+  renameSync(sidecar,sidecar+'.held')
+  shop=openInstall(dir,{env:{}})
+  assert.equal(shop.invoke({...buyer,id:'web:other'},{action:'order.saveProfile',key:randomUUID(),input:profile}).error.code,'UNAVAILABLE')
+  assert.equal(existsSync(sidecar),false)
+  assert.throws(()=>manage('check',dir))
+  shop.close();shop=null
+  manage('restore',dest,file)
+  shop=openInstall(dest,{env:{}})
+  assert.deepEqual(call(shop,buyer,'order.recipient',{id:order.id}).recipient,recipient)
+  assert.deepEqual(call(shop,buyer,'order.profile').recipient,recipient)
+  assert.equal(shop.db.prepare('SELECT 1 FROM telegram_phone').get(),undefined)
+  shop.db.exec("UPDATE trade_profiles SET private='broken'")
+  const broken=join(root,'broken.sqlite')
+  assert.throws(()=>manage('backup',dest,broken))
+  assert.equal(existsSync(broken),false)
+  assert.equal(existsSync(broken+'.fulfillment-key'),false)
+})
+
+test('pilot publishes, backs up and restores only with the separate fulfillment secret',t=>{
+  let shop
+  t.after(()=>shop?.close())
+  const root=temp(t),dir=join(root,'pilot'),dest=join(root,'copy'),file=join(root,'snapshot.sqlite')
+  const env={SHOP_ORIGIN:'https://pilot.invalid',SHOP_TLS_CERT:'unused-cert',SHOP_TLS_KEY:'unused-key',
+    SHOP_MARKET:'ZZ',SHOP_CURRENCY:'EUR',SHOP_TERMS_VERSION:'2'}
+  shop=openInstall(dir,{mode:'pilot',ownerPassword:randomUUID(),env})
+  const input=prepareDelivery(shop)
+  const publish=()=>shop.invoke(owner,{action:'settings.publish',input,key:randomUUID()})
+  assert.equal(publish().error.details.reason,'key_required')
+  shop.close();shop=null
+  shop=openInstall(dir,{env:{...env,SHOP_FULFILLMENT_KEY:'incorrect'}})
+  assert.equal(publish().error.details.reason,'key_required')
+  shop.close();shop=null
+  const key=randomBytes(32).toString('hex'),other=randomBytes(32).toString('hex')
+  env.SHOP_FULFILLMENT_KEY=key
+  assert.throws(()=>openInstall(dir,{env:{...env,SHOP_TG_SECRET:key}}),/отдельный секрет/)
+  shop=openInstall(dir,{env})
+  assert.equal(publish().ok,true)
+  shop.close();shop=null
+  shop=openInstall(dir,{env})
+  call(shop,buyer,'order.saveProfile',profile)
+  assert.equal(existsSync(join(dir,'shop.sqlite.fulfillment-key')),false)
+  assert.throws(()=>manage('backup',dir,file))
+  assert.ok(!manage('backup',dir,file,undefined,key).includes(key))
+  assert.equal(existsSync(file+'.fulfillment-key'),false)
+  shop.close();shop=null
+  assert.throws(()=>manage('restore',dest,file,undefined,other))
+  assert.deepEqual(readdirSync(dest),[])
+  manage('restore',dest,file,undefined,key)
+  shop=openInstall(dest,{env:{...env,SHOP_FULFILLMENT_KEY:other}})
+  assert.equal(shop.invoke({...buyer,id:'web:other'},{action:'order.saveProfile',key:randomUUID(),input:profile}).error.code,'UNAVAILABLE')
+  shop.close();shop=null
+  shop=openInstall(dest,{env})
+  assert.deepEqual(call(shop,buyer,'order.profile').recipient,recipient)
+})
+
 test('a failed restore cannot expose a launchable database with old sessions',t=>{
   const root=temp(t),dir=join(root,'src'),copy=join(root,'dst'),file=join(root,'snapshot.sqlite')
   manage('init',dir,file,randomUUID())

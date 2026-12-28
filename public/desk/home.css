@@ -1,4 +1,6 @@
 /* Overview */
+.dh-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.65rem;align-items:end}
+.dh-search input{min-width:0;width:100%}
 .dh-header,.dh-header a,.dh-orders a,.dh-orders span,.dh-rows a,.dh-links a,.dh-stock a,.dh-upcoming a {
   display:flex; align-items:center; gap:.65rem; flex-wrap:wrap
 }

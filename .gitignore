@@ -16,3 +16,4 @@ dist/
 *.xlsx
 *.zip
 owner.txt
+*.fulfillment-key

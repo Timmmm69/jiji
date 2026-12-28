@@ -34,6 +34,8 @@ function measuredTerm(values, term) {
 export function rank(offer, query, category) {
   const q = normalize(query)
   if (!q) return 0
+  const code=offer.sku || offer.variantCode
+  if (code && String(code).toLowerCase() === query.trim().toLowerCase()) return 6
   const label = normalize(offer.label)
   const title = normalize(offer.title)
   const attrs = []
@@ -67,4 +69,22 @@ export function rank(offer, query, category) {
   if (attrs.includes(q)) return 3
   if (terms.every(term => parts.includes(term))) return 2
   return 1
+}
+
+// Prices require both an explicit bound and a currency. Keep article numbers,
+// measurements, currencies of other shops and model names as search terms.
+export function priceQuery(query, currency) {
+  if (!query.q) return query
+  const next = {...query}
+  const text = query.q.replace(/(^|\s)(от|до)\s+(\d{1,13})(?:[.,](\d{1,2}))?\s*(₽|руб\.?|byn|rub|usd|eur|€|\$|[a-z]{3})(?=\s|$)/giu,
+    (part,space,bound,whole,cents='',unit) => {
+      const code = unit.toUpperCase()
+      const requested = ({'₽':'RUB','РУБ':'RUB','РУБ.':'RUB','€':'EUR','$':'USD'})[code] || code
+      if (currency ? requested !== currency : !['RUB','BYN','USD','EUR'].includes(requested)) return part
+      next[bound.toLowerCase() === 'от' ? 'min' : 'max'] = Number(whole+cents.padEnd(2,'0'))
+      return space
+    })
+  if (text === query.q) return query
+  next.q = text.trim().replace(/\s+/g,' ') || undefined
+  return next
 }

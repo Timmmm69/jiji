@@ -37,6 +37,7 @@ export function controls(query,categories) {
   if (q) parts.push({key:'q',label:q})
   if (categoryId) parts.push({key:'categoryId',label:item?.title || categoryId})
   if (brand) parts.push({key:'brand',label:brand})
+  for (const value of query.brands || []) parts.push({key:'brands',value,label:value})
   for (const [field,values] of Object.entries(attrs)) {
     for (const value of values) parts.push({key:'attrs',field,value,label:value})
   }
@@ -53,6 +54,12 @@ export function without(query,part) {
     if (vals.length) next.attrs[part.field] = vals
     else delete next.attrs[part.field]
     if (!Object.keys(next.attrs).length) delete next.attrs
+  } else if (part.key === 'brands') {
+    next.brands = next.brands.filter(value => value !== part.value)
+    if (next.brands.length < 2) {
+      if (next.brands.length) next.brand = next.brands[0]
+      delete next.brands
+    }
   } else delete next[part.key]
   return next
 }
@@ -70,7 +77,8 @@ export function categoryQuery(query,category) {
 export function currentPath(hash) {
   const [,page,id,variantId] = hash.split('?')[0].split('/')
   try {
-    const route = ['catalog','item','orders','order','saved','cart','help'].includes(page) ? page : 'catalog'
+    const route = page==='invite' && /^[a-f0-9]{32}$/.test(id || '') ? 'invite' :
+      ['catalog','item','orders','order','saved','cart','help'].includes(page) ? page : 'catalog'
     return {page:route,id:decodeURIComponent(id||''),variantId:decodeURIComponent(variantId||'')}
   } catch { return {page:'catalog'} }
 }

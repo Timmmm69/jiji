@@ -11,10 +11,11 @@ const root=fileURLToPath(new URL('../',import.meta.url))
 const out=resolve(root,'dist/cloudflare')
 export const files=new Map()
 const assets={
-  desk:'ui.mjs time.mjs style.css stock.mjs settings.mjs products.mjs products.css orders.mjs orders.css management.mjs index.mjs home.mjs home.css editor.mjs',
+  'store/fonts':'inter-cyrillic-wght-normal.woff2 inter-latin-wght-normal.woff2 OFL.txt SOURCE.txt',
+  desk:'ui.mjs time.mjs style.css stock.mjs settings.mjs products.mjs products.css orders.mjs orders.css management.mjs index.mjs home.mjs home.css editor.mjs media.mjs insights.mjs dispatch.mjs fulfillment.mjs',
   intake:'style.css index.mjs channel.mjs channel.css',
   shared:'ui.mjs base.css start.mjs',
-  store:'style.css normalize.mjs model.mjs item.mjs index.mjs components.mjs checkout.mjs catalog.mjs art.mjs app.mjs account.mjs'
+  store:'style.css normalize.mjs model.mjs item.mjs index.mjs components.mjs checkout.mjs checkout.css methods.mjs fulfillment.mjs engagement.mjs gallery.mjs filters.mjs interaction.mjs catalog.mjs art.mjs app.mjs account.mjs'
 }
 function regular(path) {
   for (const name of relative(root,path).split(/[\\/]/)) {
@@ -28,7 +29,7 @@ function regular(path) {
 function add(from,to) {
   const file=join(root,from)
   regular(file)
-  const source=readFileSync(file,'utf8')
+  const source=readFileSync(file,from.endsWith('.woff2')?null:'utf8')
   files.set(to,from==='public/shared/start.mjs'?publicStart(source):source)
 }
 add('cloud/wrangler.jsonc','wrangler.jsonc')

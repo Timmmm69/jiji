@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { cloudModules } from './modules.mjs'
 import { inspectStore } from '../server/core/integrity.mjs'
+import { configuredKey } from '../server/core/fulfillment.mjs'
 import { openShop } from '../server/core/runtime.mjs'
 import { hashPassword, token, transaction } from '../server/core/db.mjs'
-import { check, uuid } from './transfer-data.mjs'
+import { check, checkKey, uuid } from './transfer-data.mjs'
 import { startHash, nextHash, transferSchema, transfer } from './transfer.mjs'
 
 const json=JSON.stringify
@@ -38,7 +39,9 @@ function options(env) {
     /^[A-Z]{2}$/.test(policy.market) && Intl.supportedValuesOf('currency').includes(policy.currency) &&
     Number.isSafeInteger(policy.termsVersion) && policy.termsVersion>=1 &&
     categories.length>0 && categories.every(x=>['paper','tools'].includes(x)))
-  return {archive,folder:privateFolder(dirname(archive)),key:Buffer.from(key,'base64url'),installId,policy,botId}
+  const fulfillmentKey=configuredKey(env)
+  if (fulfillmentKey) check(fulfillmentKey.toLowerCase()!==Buffer.from(key,'base64url').toString('hex'))
+  return {archive,folder:privateFolder(dirname(archive)),key:Buffer.from(key,'base64url'),installId,policy,botId,fulfillmentKey}
 }
 
 function remote(env,opts,send) {
@@ -128,6 +131,7 @@ function readArchive(fd,key) {
 function sameStore(opts,m) {
   check(m.format==='shop/1.4' && m.installId===opts.installId && m.botId===opts.botId &&
     json(m.policy)===json(opts.policy))
+  checkKey(m,opts.fulfillmentKey)
 }
 
 function scan(fd,opts) {
@@ -212,7 +216,7 @@ function local(file,opts,mode) {
     const ownerPassword=mode==='import'?{installId:opts.installId,hash:hashPassword(token())}:undefined
     if (ownerPassword) db.bootstrap=()=>ownerPassword
     const shop=openShop({file,mode:'pilot',ownerPassword,pilot:{...opts.policy,https:true,telegram:true},
-      cloud:{botId:opts.botId,delivery:false}},()=>db,cloudModules)
+      cloud:{botId:opts.botId,delivery:false},fulfillmentKey:()=>opts.fulfillmentKey},()=>db,cloudModules)
     db.exec(transferSchema)
     const call=body=>transaction(db,true,()=>transfer(shop,mode,{...body,installId:opts.installId}))
     return {db,call}

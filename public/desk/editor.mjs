@@ -1,9 +1,10 @@
 import { h, btn, field, check, select, title, note, row, split, stack, card, grid, badge } from './ui.mjs'
 
-export const tabs=['appearance','texts','help','bot','categories','schedule','versions']
+import { deliveryPanel, intervals } from './fulfillment.mjs'
+export const tabs=['appearance','texts','help','bot','categories','fulfillment','schedule','versions']
 export const surfaces=['web','mini','desk','bot']
 export const editorSurfaces=mode=>mode==='local'?['web','desk']:surfaces
-export const editorTabs=mode=>mode==='local'?tabs.filter(tab=>tab!=='bot'):tabs
+export const editorTabs=mode=>mode==='local'?tabs.filter(tab=>!['bot','fulfillment'].includes(tab)):tabs
 
 // Keep the full revision intact. Hide only controls absent from the local shop.
 const hiddenLocalTexts = new Set([
@@ -160,13 +161,18 @@ export function editPanel(ctx,ed,tab,dirty,render) {
     return row(btn(t('moveUp'),()=>shift(-1),'quiet',{disabled:idx===0}),
       btn(t('moveDown'),()=>shift(1),'quiet',{disabled:idx===list.length-1}))
   }
+  if(tab==='fulfillment'&&ui.mode!=='local') return deliveryPanel(ctx,ed,owner,dirty,refresh,anchor,move)
   if(tab==='texts'||tab==='bot') return dictionary(ctx,ed,dirty,tab==='bot')
   if(tab==='appearance') return stack(
     card(grid(input(c,'name'),input(c,'logo','logo',{},t('logoHint'))),
       ui.mode==='local' ? grid(input(c,'hours','hours',{disabled:!owner}),input(c,'locale','locale',{readonly:true})) : [
         grid(input(c,'contact','contact',{disabled:!owner}),input(c,'hours','hours',{disabled:!owner})),
         grid(input(c,'locale','locale',{readonly:true}),input(c,'currency','currency',{disabled:!owner,maxlength:3},t('currencyHint')))]),
-    card(title(t('theme')),grid(...Object.keys(c.theme).map(k=>{
+    card(title(t('theme')),check('Свой цвет основной кнопки',!!c.theme.action,v=>{
+      if(v)c.theme.action=c.theme.accent
+      else delete c.theme.action
+      refresh()
+    }),grid(...Object.keys(c.theme).map(k=>{
       const pick=h('input',{type:'color',value:c.theme[k],oninput:()=>{hex.value=c.theme[k]=pick.value;hex.removeAttribute('aria-invalid');dirty()}})
       const hex=h('input',{value:c.theme[k],'data-field':'theme.'+k,maxlength:7,'aria-label':t(k)+' HEX',oninput:()=>{
         hex.removeAttribute('aria-invalid')
@@ -174,11 +180,11 @@ export function editPanel(ctx,ed,tab,dirty,render) {
         if(/^#[a-f\d]{6}$/i.test(hex.value)) pick.value=hex.value
         dirty()
       }})
-      return h('div',{class:'d-colors'},field(t(k),pick),hex)
+      return h('div',{class:'d-colors'},field(k==='action'?'Кнопка':t(k),pick),hex)
     }))),
     owner?card(title(t('features')),bool(c.features,'saved','favorites'),bool(c.features,'alternatives'),bool(c.features,'analytics')):note(t('onlyOwner')))
   if(tab==='schedule') {
-    const s=c.schedule, date=h('input',{type:'date'})
+    const s=c.schedule
     return stack(!owner&&note(t('onlyOwner')),h('fieldset',{class:'d-stack d-card',disabled:!owner},
       note(t('scheduleNote')),input(c,'timezone'),title(t('days')),
       row(...['monday','tuesday','wednesday','thursday','friday','saturday','sunday'].map((k,i)=>
@@ -188,9 +194,7 @@ export function editPanel(ctx,ed,tab,dirty,render) {
         }))),
       grid(input(s,'open','open',{type:'time'}),input(s,'close','end',{type:'time'})),
       grid(...['remindHours','expireHours'].map(k=>input(s,k,k,{type:'number',min:1,max:720}))),
-      field(t('exceptions'),date),btn(t('addDate'),()=>{
-        if(date.value&&!s.closed.includes(date.value)){s.closed.push(date.value);s.closed.sort();refresh()}
-      }),s.closed.map(v=>split(v,btn(t('remove'),()=>{s.closed=s.closed.filter(d=>d!==v);refresh()})))))
+      intervals(s,refresh,anchor)))
   }
   if(tab==='help') return stack(!owner&&note(t('onlyOwner')),c.pages.map(page=>{
     const disabled=!owner && page.id!=='help'

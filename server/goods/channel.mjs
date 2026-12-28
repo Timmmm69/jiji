@@ -221,7 +221,8 @@ function summary(d) {
 }
 function list(c,{offset=0}) {
   if (!Number.isSafeInteger(offset) || offset<0) invalid(c,'offset')
-  const sources = c.db.prepare('SELECT * FROM goods_sources ORDER BY rowid DESC').all().map(asSource)
+  const sources = c.db.prepare(`SELECT s.*,(SELECT max(m.editedAt) FROM goods_posts p JOIN goods_messages m ON p.draftId=m.draftId
+    WHERE p.sourceId=s.sourceId AND p.generation=s.generation) AS lastPost FROM goods_sources s ORDER BY s.rowid DESC`).all().map(asSource)
   const drafts = c.db.prepare('SELECT * FROM goods_posts ORDER BY updated DESC,rowid DESC LIMIT 21 OFFSET ?').all(offset)
   return {sources,categories:c.allowedCategories.filter(id=>allowed(c,id)),open:c.s.goods.channelSafe(c),more:drafts.length>20,
     drafts:drafts.slice(0,20).map(d=>summary({...d,rows:JSON.parse(d.body)}))}

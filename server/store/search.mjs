@@ -1,4 +1,4 @@
-import { normalize, rank, withUnit } from '../../public/store/normalize.mjs'
+import { normalize, rank, withUnit, priceQuery } from '../../public/store/normalize.mjs'
 
 function invalid(c, field) {
   c.fail('VALIDATION', { field, reason: 'invalid' })
@@ -34,6 +34,16 @@ export function normalizeQuery(c, input = {}) {
     const value = string(c, input[key], key)
     if (value) query[key] = value
   }
+  if (input.brands !== undefined) {
+    if (!Array.isArray(input.brands) || input.brands.length > 100 || query.brand) invalid(c, 'brands')
+    const unique = new Map()
+    for (const brand of input.brands) {
+      const name = string(c,brand,'brands')
+      if (name) unique.set(normalize(name),name)
+    }
+    if (unique.size === 1) query.brand = unique.values().next().value
+    if (unique.size > 1) query.brands = [...unique.values()]
+  }
   if (input.attrs !== undefined) {
     if (!object(input.attrs) || Object.keys(input.attrs).length > 64) invalid(c, 'attrs')
     const attrs = {}
@@ -48,6 +58,7 @@ export function normalizeQuery(c, input = {}) {
   for (const field of ['min', 'max', 'offset']) {
     if (input[field] !== undefined) query[field] = integer(c, input[field], field)
   }
+  Object.assign(query,priceQuery(query,c.config.currency))
   if (query.min > query.max) invalid(c, 'max')
   if (input.limit !== undefined) query.limit = integer(c, input.limit, 'limit', 1, 100)
   if (input.inStock !== undefined) {
@@ -55,13 +66,13 @@ export function normalizeQuery(c, input = {}) {
     query.inStock = input.inStock
   }
   if (input.sort !== undefined) {
-    if (!['relevance', 'asc', 'desc', 'title'].includes(input.sort)) invalid(c, 'sort')
+    if (!['relevance', 'asc', 'desc', 'title', 'newest'].includes(input.sort)) invalid(c, 'sort')
     query.sort = input.sort
   }
   return query
 }
 
-export function canonical({ variantId, categoryId, brand, q, attrs, min, max }, categories = []) {
+export function canonical({ variantId, categoryId, brand, brands, q, attrs, min, max }, categories = []) {
   const fields = attrs && Object.fromEntries(Object.keys(attrs).sort().map(key => {
     const definitions = categories.filter(cat => !categoryId || cat.id === categoryId)
       .flatMap(cat => cat.fields.filter(field => field.id === key && field.filter))
@@ -70,15 +81,26 @@ export function canonical({ variantId, categoryId, brand, q, attrs, min, max }, 
     return [key, [...new Set(attrs[key].map(value => withUnit(value, field)))].sort()]
   }))
   return JSON.stringify({ variantId, categoryId, brand: normalize(brand) || undefined,
+    brands: brands?.map(normalize).sort(),
     q: normalize(q) || undefined, attrs: fields, min, max })
 }
 
-function offerOf(c, product) {
+function offerOf(c, product, forCart=false) {
   if (!product || !c.visible(product)) return null
   const { id, seriesId, title, brand, categoryId, kind, description, label, attrs,
     price, published, version, seriesCover, variantCover } = product
+  const {free,reserved}=c.s.trade.stock(c,id)
   return { id, seriesId, title, brand, categoryId, kind, description, label, attrs,
-    price, published, version, seriesCover, variantCover, free: c.s.trade.stock(c, id).free }
+    ...(kind !== 'safe' ? {} : {
+      ...(product.sku && product.sku!==id ? {sku:product.sku} : {variantCode:id}),
+      publishedAt: product.publishedAt ?? null,
+      ...(product.hasExtras ? {hasExtras:true} : {}),
+      ...(product.note ? {note:product.note} : {}),
+      ...(product.thumb ? {thumb:product.thumb, imageCount:product.imageCount || 1,
+        imageScope:product.imageScope === 'series' ? 'series' : 'variant'} : {})
+    }),
+    price, published, version, seriesCover, variantCover, free,
+    ...(forCart && kind==='safe' && c.mode!=='local' && free===0 && reserved>0 ? {temporaryReserved:true} : {}) }
 }
 
 export function offers(c) {
@@ -90,6 +112,7 @@ function relevance(c, offer, query) {
       (query.variantId && offer.id !== query.variantId) ||
       (query.categoryId && offer.categoryId !== query.categoryId) ||
       (query.brand && normalize(offer.brand) !== normalize(query.brand)) ||
+      (query.brands && !query.brands.some(name => normalize(name) === normalize(offer.brand))) ||
       offer.price < query.min || offer.price > query.max) return -1
   if (!query.attrs && !query.q) return 0
   const category = categoryOf(c, offer)
@@ -109,7 +132,7 @@ export function matches(c, offer, query) {
 function cart(c, { ids }) {
   if (!Array.isArray(ids) || ids.length > 50) invalid(c, 'ids')
   const keys = new Set(ids.map(value => id(c, value, 'ids')))
-  return { items: [...keys].map(key => offerOf(c, c.s.goods.get(c, key))).filter(Boolean) }
+  return { items: [...keys].map(key => offerOf(c, c.s.goods.get(c, key), true)).filter(Boolean) }
 }
 
 function item(c, input) {
@@ -118,7 +141,19 @@ function item(c, input) {
   const variants = c.s.goods.all(c).filter(product => product.seriesId === seriesId)
     .map(product => offerOf(c, product)).filter(Boolean)
   if (!variants.length || (selected && !variants.some(offer => offer.id === selected))) c.fail('NOT_FOUND')
-  return { variants, selectedId: selected ?? variants.find(offer => offer.free > 0)?.id ?? variants[0].id }
+  const selectedId = selected ?? variants.find(offer => offer.free > 0)?.id ?? variants[0].id
+  const chosen = variants.find(v => v.id === selectedId)
+  if (chosen.kind === 'safe' && chosen.thumb && !input.summary) {
+    const product = c.s.goods.get(c,selectedId,true)
+    if (Array.isArray(product.thumbs)) chosen.thumbs = product.thumbs
+    if (input.photo !== undefined) {
+      const index = integer(c,input.photo,'photo',0,chosen.imageCount-1)
+      const image = product.images?.[index]
+      if (!image) c.fail('NOT_FOUND')
+      return {image, index, version:chosen.version}
+    }
+  } else if (input.photo !== undefined) c.fail('NOT_FOUND')
+  return { variants, selectedId }
 }
 
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' })
@@ -155,7 +190,9 @@ function compare(query, a, b) {
   const price = query.sort === 'asc' ? left.price - right.price :
     query.sort === 'desc' ? right.price - left.price : 0
   const title = query.sort === 'title' ? byName(left.title, right.title) : 0
-  const priority = price || title || b.score - a.score || Number(!left.free) - Number(!right.free)
+  const latest = query.sort === 'newest' ?
+    Number(!left.free)-Number(!right.free) || (right.publishedAt ?? 0)-(left.publishedAt ?? 0) : 0
+  const priority = price || title || latest || b.score - a.score || Number(!left.free) - Number(!right.free)
   if (priority || (!query.q && (!query.sort || query.sort === 'relevance'))) return priority
   return byId(left.seriesId, right.seriesId) || byId(left.id, right.id)
 }
@@ -190,10 +227,12 @@ function search(c, input) {
   const { offset = 0, limit = 16 } = query
   const catalog = offers(c)
   const counts = new Map()
+  const available = new Map()
   const groups = new Map()
   for (const variant of catalog) {
     const key = variant.seriesId
     counts.set(key, (counts.get(key) || 0) + 1)
+    if (variant.free > 0) available.set(key,(available.get(key) || 0)+1)
     const score = relevance(c, variant, query)
     if (score < 0) continue
     const candidate = { variant, score }
@@ -203,7 +242,7 @@ function search(c, input) {
   const items = [...groups.values()].sort((a, b) => compare(query, a, b))
     .slice(offset, offset + limit)
     .map(({ variant }) => ({ seriesId: variant.seriesId, title: variant.title,
-      variantCount: counts.get(variant.seriesId), variant }))
+      variantCount: counts.get(variant.seriesId), availableCount: available.get(variant.seriesId) || 0, variant }))
   if (c.mode === 'local') {
     const page = new Map(items.map(item => [item.seriesId, []]))
     for (const offer of catalog) page.get(offer.seriesId)?.push(offer)

@@ -1,4 +1,8 @@
 import { offers, normalizeQuery, matches, canonical } from './search.mjs'
+import { personalSchema, recommendations, actions as accountActions } from './engagement.mjs'
+
+import { insightSchema, insightActions } from './insights.mjs'
+export const migrations=[personalSchema,insightSchema]
 
 export const schema = `
 CREATE TABLE IF NOT EXISTS store_favorites (
@@ -55,7 +59,8 @@ function visibleVariant(c, id) {
 // whether Telegram buyers are still permitted to see the catalogue.
 function* activeSearches(c) {
   let open
-  const rows = c.db.prepare('SELECT id,user_id,criteria,notify FROM store_searches WHERE paused=0 ORDER BY rowid')
+  const rows = c.db.prepare(`SELECT s.id,s.user_id,s.criteria,s.notify,p.cadence FROM store_searches s
+    LEFT JOIN store_prefs p ON p.search_id=s.id WHERE s.paused=0 ORDER BY s.rowid`)
   for (const row of rows.iterate()) {
     if (row.user_id.startsWith('tg:') && !(open ??= c.channelOpen())) continue
     yield row
@@ -90,17 +95,20 @@ export function arrive(c, variantId, kind, eventId) {
     const { version } = add.get(arrival.seq, userId)
     for (const row of rows) reason.run(version, row.id, row.notify)
     if (rows.some(row => row.notify)) {
-      c.emit({ type: 'saved.match', userId, entityId: variantId, version, data: { title: variant.title } })
+      const cadence=rows.filter(r=>r.notify).map(r=>r.cadence||'instant')
+      c.emit({type:'saved.match',userId,entityId:variantId,version,data:{title:variant.title,
+        cadence:cadence.includes('instant')?'instant':cadence.includes('daytime')?'daytime':'daily'}})
     }
   }
 }
 
-const reasons = `
+const reasons = (delivered=false)=>`
   FROM store_matches m
   JOIN store_arrivals a ON a.seq=m.arrival
   JOIN store_reasons r ON r.version=m.version
   JOIN store_searches s ON s.id=r.search_id AND s.user_id=m.user_id
-  WHERE m.user_id=? AND s.paused=0
+  WHERE m.user_id=? AND (s.paused=0 ${delivered?`OR (r.subscribed=1 AND EXISTS
+    (SELECT 1 FROM store_prefs p WHERE p.search_id=r.search_id AND p.once_only=1))`:''})
     AND a.seq=(SELECT MAX(seq) FROM store_arrivals WHERE variant_id=a.variant_id)
 `
 
@@ -110,7 +118,7 @@ export function eventCurrent(c, event) {
   if ((c.actor.role === 'buyer' && c.actor.id !== event.userId) || !c.s.goods.channelSafe(c)) return false
   const variant = visibleVariant(c, event.entityId)
   if (!variant || variant.free <= 0 || event.data?.title !== variant.title) return false
-  return c.db.prepare(`SELECT s.criteria ${reasons}
+  return c.db.prepare(`SELECT s.criteria ${reasons(c.mode==='demo'&&event.delivered)}
     AND m.version=? AND a.variant_id=? AND r.subscribed=1 AND s.notify=1`)
     .all(event.userId, event.version, variant.id)
     .some(row => matches(c, variant, JSON.parse(row.criteria)))
@@ -147,15 +155,34 @@ function ownSearch(c, id) {
   return row
 }
 
+function options(c,id) {
+  const pref=c.db.prepare('SELECT * FROM store_prefs WHERE search_id=?').get(id)
+  return {revision:pref?.revision??1,once:!!pref?.once_only,cadence:pref?.cadence??'instant'}
+}
+
+function changeOptions(c,id,p,existing) {
+  const prev=options(c,id)
+  if(existing&&p.revision!==undefined&&prev.revision!==p.revision)c.fail('CONFLICT',{version:prev.revision})
+  if(p.once!==undefined&&typeof p.once!=='boolean')validation(c,'once')
+  if(p.cadence!==undefined&&!['instant','daytime','daily'].includes(p.cadence))validation(c,'cadence')
+  c.db.prepare(`INSERT INTO store_prefs VALUES(?,?,?,?)
+    ON CONFLICT(search_id) DO UPDATE SET revision=excluded.revision,once_only=excluded.once_only,cadence=excluded.cadence`)
+    .run(id,prev.revision+Number(existing),Number(p.once??prev.once),p.cadence??prev.cadence)
+}
+
 function describe(c, row, catalog) {
   const query = JSON.parse(row.criteria)
   const variant = query.variantId && catalog.get(query.variantId)
   if (query.variantId && !variant) return null
   let count = 0
+  const preview=[]
   for (const offer of variant ? [variant] : catalog.values()) {
-    if (matches(c, offer, query)) count++
+    if (matches(c, offer, query)) {
+      count++
+      if(preview.length<3)preview.push({id:offer.id,seriesId:offer.seriesId,title:offer.title,label:offer.label,price:offer.price})
+    }
   }
-  const search = { id: row.id, query, paused: !!row.paused, notify: !!row.notify, count }
+  const search = { id: row.id, query, paused: !!row.paused, notify: !!row.notify, count,preview,...options(c,row.id) }
   if (variant) search.variant = variant
   return search
 }
@@ -172,7 +199,7 @@ function list(c) {
     .all(c.actor.id).map(row => describe(c, row, catalog)).filter(Boolean)
   const grouped = new Map()
   for (const row of c.db.prepare(`SELECT m.version,a.variant_id,a.at,a.kind,s.id,s.criteria
-      ${reasons} ORDER BY m.version DESC,s.id`).iterate(c.actor.id)) {
+      ${reasons(true)} ORDER BY m.version DESC,s.id`).iterate(c.actor.id)) {
     const variant = catalog.get(row.variant_id)
     if (!variant || variant.free <= 0 || !matches(c, variant, JSON.parse(row.criteria))) continue
     if (!grouped.has(row.version)) {
@@ -180,7 +207,7 @@ function list(c) {
     }
     grouped.get(row.version).searches.push(row.id)
   }
-  return { favorites, searches, arrivals: [...grouped.values()] }
+  return { favorites, searches, arrivals: [...grouped.values()], ...recommendations(c,catalog) }
 }
 
 function favorite(c, { variantId, active }) {
@@ -221,7 +248,7 @@ function save(c, p) {
   let same = c.db.prepare('SELECT id FROM store_searches WHERE user_id=? AND fingerprint=?')
     .get(c.actor.id, fingerprint)
   // Compare with the current units, including keys created before normalization.
-  if (!same && (query.attrs || query.q || query.brand)) {
+  if (!same && (query.attrs || query.q || query.brand || query.brands)) {
     const rows = c.db.prepare('SELECT id,criteria FROM store_searches WHERE user_id=?').iterate(c.actor.id)
     for (const row of rows) {
       if (canonical(JSON.parse(row.criteria), c.config.categories) === criteriaKey) {
@@ -246,12 +273,14 @@ function save(c, p) {
     c.db.prepare('INSERT INTO store_searches(id,user_id,criteria,fingerprint,paused,notify,updated) VALUES(?,?,?,?,0,?,?)')
       .run(id, c.actor.id, JSON.stringify(query), fingerprint, notify, c.now)
   }
+  changeOptions(c,id,p,!!old)
   return { existing: !!same, search: { id } }
 }
 
 function update(c, p) {
   const old = ownSearch(c, p.id)
-  if (!('paused' in p || 'notify' in p)) validation(c, 'input')
+  if (!['paused','notify','cadence','once'].some(k=>k in p)) validation(c, 'input')
+  changeOptions(c,old.id,p,true)
   const paused = Number(p.paused ?? old.paused)
   const notify = Number(p.notify ?? old.notify)
   if (paused || !notify) revoke(c, old.id)
@@ -260,8 +289,9 @@ function update(c, p) {
   return { search: { id: old.id } }
 }
 
-function remove(c, { id }) {
+function remove(c, { id,revision }) {
   ownSearch(c, id)
+  if(revision!==undefined&&revision!==options(c,id).revision)c.fail('CONFLICT')
   forgetReasons(c, id)
   c.db.prepare('DELETE FROM store_searches WHERE id=? AND user_id=?').run(id, c.actor.id)
   return { ok: true }
@@ -317,7 +347,7 @@ function allocate(people) {
   }
 }
 
-function demand(c, { from, to } = {}) {
+export function demand(c, { from, to } = {}) {
   c.require('reports')
   if (typeof from !== 'string' || !Number.isFinite(Date.parse(from))) validation(c, 'from')
   if (typeof to !== 'string' || !(Date.parse(to) > Date.parse(from))) validation(c, 'to')
@@ -376,10 +406,12 @@ function demand(c, { from, to } = {}) {
 }
 
 export const actions = {
+  ...accountActions,
+  ...insightActions,
   'report.demand': { access: 'reports', run: demand },
   'saved.list': buyer(list),
   'saved.favorite': buyer(favorite, ['variantId', 'active']),
-  'saved.save': buyer(save, ['id', 'query', 'notify']),
-  'saved.update': buyer(update, ['id', 'paused', 'notify']),
-  'saved.delete': buyer(remove, ['id'])
+  'saved.save': buyer(save, ['id', 'query', 'notify','revision','once','cadence']),
+  'saved.update': buyer(update, ['id', 'paused', 'notify','revision','once','cadence']),
+  'saved.delete': buyer(remove, ['id','revision'])
 }

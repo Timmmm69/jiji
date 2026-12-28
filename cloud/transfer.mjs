@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { digest } from '../server/core/db.mjs'
 import { fail } from '../server/core/access.mjs'
-import { tables, check, identity, uuid, hex, validateRow, revokeLease, assertPristine, verifyStore } from './transfer-data.mjs'
+import { job } from '../server/telegram/policy.mjs'
+import { tables, check, identity, uuid, hex, bindKey, checkKey, validateRow, revokeLease, assertPristine, verifyStore } from './transfer-data.mjs'
 
 // cloud_steps is also present on a local rollback copy. Its records prevent
 // replaying old task grants if this copy is later moved to a fresh object.
@@ -17,6 +18,12 @@ const number=x=>Number.isSafeInteger(x) && x>=0
 const json=JSON.stringify
 const sequence=db=>db.prepare("SELECT seq FROM sqlite_sequence WHERE name='store_matches'").get()?.seq??0
 const binding=m=>({installId:m.installId,policy:m.policy,botId:m.botId,migrations:m.migrations})
+function transferKey(shop,manifest) {
+  if (manifest.recipientCheck===undefined) return
+  const key=shop.context(job).fulfillmentKey?.()
+  checkKey(manifest,key)
+  return key
+}
 const maxRows=128, bytes=1536*1024, maxFragments=11
 export const startHash=manifest=>digest(json(manifest))
 export const nextHash=(prev,{index,part,done})=>digest(json([prev,index,part,done]))
@@ -38,6 +45,7 @@ function beginExport(shop) {
   const current=db.prepare('SELECT version,config FROM core_versions ORDER BY version DESC LIMIT 1').get()
   const manifest={format:'shop/1.4',id:randomUUID(),at:shop.now(),...identity(shop),
     version:current.version,termsDigest:digest(current.config),sequence:sequence(db)}
+  bindKey(shop.context(job),manifest)
   verifyStore(shop,manifest)
   const cursor={table:0,count:0,offset:0,index:0,hash:startHash(manifest)}
   save(db,'export',{manifest,cursor})
@@ -47,7 +55,7 @@ function beginExport(shop) {
 // A page consists of complete JSON arrays with a newline after each one.
 // An empty array closes a table, including empty tables. A large row gets its
 // own consecutive pages, split by byte offset (also safe inside UTF-8).
-function page(db,manifest,cursor) {
+function page(db,manifest,cursor,key) {
   const parts=[]
   const next={...cursor}
   let size=0,rows=0
@@ -58,7 +66,7 @@ function page(db,manifest,cursor) {
     let complete=true
     for (const row of db.prepare(select).iterate(...after,maxRows-rows)) {
       revokeLease(name,row,manifest.at)
-      validateRow(name,row,manifest,next.count)
+      validateRow(name,row,manifest,next.count,key)
       const line=Buffer.from(json(cols.map(k=>row[k]))+'\n')
       check(line.length<=bytes*maxFragments)
       if (size && size+line.length>bytes) { complete=false; break }
@@ -92,9 +100,10 @@ function readPage(shop,{id,index}) {
   check(state && state.manifest.id===id && number(index))
   const {manifest,cursor,previous}=state
   check(json(binding(manifest))===json(identity(shop)))
-  if (index===previous?.index) return page(db,manifest,previous).chunk
+  const key=transferKey(shop,manifest)
+  if (index===previous?.index) return page(db,manifest,previous,key).chunk
   check(cursor.index===index && cursor.table<tables.length)
-  const {chunk,next}=page(db,manifest,cursor)
+  const {chunk,next}=page(db,manifest,cursor,key)
   save(db,'export',{manifest,previous:cursor,cursor:next})
   return chunk
 }
@@ -105,6 +114,7 @@ function beginImport(shop,{manifest,hash,blocks}) {
     number(manifest.version) && manifest.version>0 && number(manifest.sequence) && hex(manifest.termsDigest) &&
     hex(hash) && number(blocks) && blocks>0 && blocks<=100000 && json(manifest).length<=2048 &&
     json(binding(manifest))===json(identity(shop)))
+  transferKey(shop,manifest)
   const existing=read(db,'import')
   if (existing) {
     check(existing.hash===hash && existing.blocks===blocks && json(existing.manifest)===json(manifest))
@@ -116,7 +126,7 @@ function beginImport(shop,{manifest,hash,blocks}) {
   return {next:0,ready:false}
 }
 
-function loadLine(db,state,line) {
+function loadLine(db,state,line,key) {
   const table=tables[state.table]
   check(table && Array.isArray(line))
   const {name,cols,insert}=table
@@ -130,7 +140,7 @@ function loadLine(db,state,line) {
   }
   check(line.length===cols.length)
   const row=Object.fromEntries(cols.map((key,i)=>[key,line[i]]))
-  validateRow(name,row,state.manifest,state.count)
+  validateRow(name,row,state.manifest,state.count,key)
   // Bootstrap rows are replaced only together with their verified successor,
   // never in begin. A restarted object can still open the installation.
   if (state.count===0 && ['core_versions','core_users','core_settings','telegram_delivery'].includes(name))
@@ -139,7 +149,7 @@ function loadLine(db,state,line) {
   state.count++
 }
 
-function loadPart(db,state,chunk) {
+function loadPart(db,state,chunk,key) {
   const part=Buffer.from(chunk.part,'base64')
   check(part.length>0 && part.length<=bytes && part.toString('base64')===chunk.part)
   if (part.at(-1)!==10) {
@@ -160,19 +170,19 @@ function loadPart(db,state,chunk) {
   while (offset<text.length) {
     const end=text.indexOf('\n',offset)
     check(end>offset && ++rows<=maxRows+tables.length)
-    loadLine(db,state,JSON.parse(text.slice(offset,end)))
+    loadLine(db,state,JSON.parse(text.slice(offset,end)),key)
     offset=end+1
   }
 }
 
-function writePage(db,state,chunk) {
+function writePage(db,state,chunk,key) {
   check(number(chunk?.index) && chunk.index<state.blocks && typeof chunk.part==='string' &&
     chunk.part.length<=2*1024*1024 && chunk.done===(chunk.index===state.blocks-1))
   if (chunk.index===state.next-1 && chunk.hash===state.prev && nextHash(state.before,chunk)===state.prev)
     return {next:state.next,ready:!!state.ready}
   check(!state.ready && chunk.index===state.next && nextHash(state.prev,chunk)===chunk.hash &&
     (!chunk.done || state.hash===chunk.hash))
-  loadPart(db,state,chunk)
+  loadPart(db,state,chunk,key)
   check(chunk.done===(state.table===tables.length))
   state.next++
   state.before=state.prev
@@ -212,7 +222,7 @@ export function transfer(shop,mode,body) {
     if (body.action==='begin') return beginImport(shop,body)
     const state=read(shop.db,'import')
     check(state?.manifest && state.manifest.id===body.id && json(binding(state.manifest))===json(identity(shop)))
-    if (body.action==='write') return writePage(shop.db,state,body.chunk)
+    if (body.action==='write') return writePage(shop.db,state,body.chunk,transferKey(shop,state.manifest))
     if (body.action==='finish') return finish(shop,state)
   }
   fail('FORBIDDEN')

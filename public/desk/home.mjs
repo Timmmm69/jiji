@@ -1,5 +1,6 @@
-import { h, icon, btn, note, title, split } from './ui.mjs'
-import { queueView } from './orders.mjs'
+import { h, icon, btn, note, title, split, form, row, stack, submit, field } from './ui.mjs'
+import { queueView, orderTasks } from './orders.mjs'
+import { digest } from './insights.mjs'
 
 // Render each independent source in place. A failed count is never shown as zero.
 export async function home(ctx) {
@@ -17,7 +18,7 @@ export async function home(ctx) {
     }))
   }
 
-  const orders=count(), fresh=count(), agreed=count()
+  const orders=count(), fresh=count(), agreed=count(), pack=count(), late=count()
   const upcoming=h('div',{class:'dh-upcoming'})
   const queue=h('section',{class:'dh-orders'},
     link('orders?stage=all',h('span',null,icon('orders'),t('taskOrders')),icon('arrow')),
@@ -25,8 +26,13 @@ export async function home(ctx) {
     h('div',{class:'dh-stages'},
       link('orders?stage=newGroup',h('span',null,t('order.newGroup')),fresh),
       link('orders?stage=agreedGroup',h('span',null,t('order.agreedGroup')),agreed)))
-  load('order.queue',{},[orders,fresh,agreed],data=>{
+  if(ui.mode!=='local')queue.append(h('div',{class:'dh-stages'},
+    link('orders?task=pack','Сборка',pack),link('orders?task=late','Просрочено',late)))
+  load('order.queue',{},[orders,fresh,agreed,pack,late],data=>{
     const {rows,counts}=queueView(data.orders,'','all')
+    for(const [task,node] of [['pack',pack],['late',late]]){
+      node.textContent=data.orders.filter(order=>orderTasks(order).includes(task)).length
+    }
     const total=counts.newGroup+counts.agreedGroup
     orders.textContent=total
     fresh.textContent=counts.newGroup
@@ -66,12 +72,31 @@ export async function home(ctx) {
   const refresh=btn([icon('refresh'),h('span',null,t('refresh'))],ctx.redraw,'quiet',{'aria-label':t('refresh')})
   const sale=link('products?filter=all',icon('plus'),t('startSale'))
   sale.className='dh-sale'
+  const search=h('input',{type:'search',maxlength:200,required:true,autocomplete:'off',
+    placeholder:'Код, товар, заказ, контакт или трек-номер'})
+  const found=stack()
+  const lookup=form(ctx,async()=>{
+    const q=search.value.trim()
+    if(!q)return
+    const [variants,queue]=await Promise.all([call('goods.list',{q,limit:5}),ui.can('orders')?call('order.queue',{q}):null])
+    found.replaceChildren(row(title('Товары · '+variants.total),...variants.items.map(p=>
+      btn([p.title,p.label].filter(Boolean).join(' · '),()=>ctx.go('products/'+encodeURIComponent(p.id))))),
+      ...(queue?[row(title('Заказы · '+queue.orders.length),...queue.orders.slice(0,5).map(o=>btn('№ '+o.number,()=>ctx.go('orders/'+encodeURIComponent(o.id)))),
+        queue.orders.length>0&&btn('В очередь',()=>{
+          ctx.state.orders={q,group:'all',task:''}
+          ctx.go('orders')
+        }))]:[]))
+  },h('div',{class:'dh-search'},field('Поиск по магазину',search),submit(t('search'))),found)
   root.append(h('div',{class:'dh-header'},h('div',null,
-    h('h1',null,t('home')),note(date+' · '+timeZone)),refresh,sale),
+    h('h1',null,t('home')),note(date+' · '+timeZone)),refresh,sale),lookup,
     h('div',{class:'dh-board'},
       h('div',{class:'dh-column'},queue,upcoming),
       h('div',{class:'dh-column'},tasks,stock)),
     h('section',{class:'dh-links'},title(t('shortcuts')),
       h('div',null,action('sales','sales','sales'),action('reports','reports','reports'),action('settings','settings','taskEditor'))))
   await Promise.all(jobs)
+  if(ui.can('settings')){
+    const summary=await digest(ctx,true)
+    if(summary)root.append(summary)
+  }
 }

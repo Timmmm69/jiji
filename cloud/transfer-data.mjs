@@ -1,12 +1,13 @@
 import { extras, fail } from '../server/core/access.mjs'
 import { defaults, dictionary, render, storedConfig } from '../server/core/config.mjs'
-import { validate } from '../server/core/validate.mjs'
+import { validate, validateFulfillment } from '../server/core/validate.mjs'
 import { digest } from '../server/core/db.mjs'
+import { openPrivate, privateRows, sealPrivate } from '../server/core/fulfillment.mjs'
 import { job, validUser } from '../server/telegram/policy.mjs'
 
 // The order is part of the archive format. Only these static identifiers ever
-// enter SQL. In particular no invite, session, recovery key or challenge column
-// can be represented. cloud_steps contains acknowledgments, never send grants.
+// enter SQL. Employee invites, sessions, recovery keys, Telegram contact requests
+// and challenges are excluded. cloud_steps contains acknowledgments, never send grants.
 const fields = {
   core_versions:'version at actorId reason config',
   core_settings:'id revision draft',
@@ -24,9 +25,13 @@ const fields = {
   goods_posts:'draftId sourceId generation categoryId batch version updated body',
   goods_messages:'sourceId messageId draftId editedAt text attachments',
   goods_series_aliases:'sourceId signature seriesId',
+  goods_gallery:'entity body thumb count',
+  goods_details:'variantId publishedAt note extras',
   trade_movements:'seq id variantId at actorId type entityId reason physical reserved isolated transit receiptId receiptRow cost',
   trade_orders:'seq id userId status version termsVersion createdAt remindAt remindedAt expiresAt agreedAt lines total',
   trade_contacts:'orderId contact',
+  trade_fulfillment:'orderId data private',
+  trade_profiles:'userId version private',
   trade_revisions:'orderId version at actorId type reason lines total agreedAt',
   trade_sales:'seq id orderId at actorId total',
   trade_sale_lines:'saleId variantId title qty price',
@@ -36,9 +41,19 @@ const fields = {
   store_arrivals:'seq variant_id event_id kind at',
   store_matches:'version arrival user_id',
   store_reasons:'version search_id subscribed',
+  store_prefs:'search_id revision once_only cadence',
+  store_personal:'user_id profile analytics deletion asked watermark',
+  store_invites:'token owner variants created bonus',
+  store_pairs:'friend token accepted',
+  store_rewards:'id user_id friend amount created order_id used',
+  store_campaign:'id amount',
+  store_steps:'id at stage source',
+  store_finance:'saleId received expense',
+  store_digest:'owner since seen',
   telegram_delivery:'singleton bot_id resume_at',
   telegram_nonce:'nonce expires',
   telegram_updates:'bot update_id callback at reported',
+  telegram_seen:'user_id at',
   telegram_consent:'user_id enabled blocked at generation',
   telegram_outbox:'id user_id type entity version payload template revision created due expires state attempts retries at consent_generation',
   telegram_attempts:'ticket notification at outcome finished',
@@ -61,6 +76,7 @@ export const check = ok=>{ if (!ok) fail('VALIDATION',{field:'archive'}) }
 export const hex = x=>typeof x==='string' && /^[0-9a-f]{64}$/.test(x)
 export const uuid = x=>typeof x==='string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(x)
 const positive = x=>Number.isSafeInteger(x) && x>0
+const natural = x=>Number.isSafeInteger(x) && x>=0
 const flag = x=>x===1 || x===0
 const object = x=>!!x && typeof x==='object' && !Array.isArray(x)
 const telegram = x=>typeof x==='string' && /^tg:[1-9]\d*$/.test(x) && validUser(Number(x.slice(3)))
@@ -81,14 +97,30 @@ export function identity(shop) {
   return {installId:install.id,policy,botId,migrations:digest(JSON.stringify(list.map(x=>[x.name,x.version,x.digest])))}
 }
 
-function settings(text,version,policy) {
+// The encrypted marker lets a fresh target reject a different secret before
+// writing the first page. It also binds a resumed import to that same secret.
+function needsKey(c) {
+  return c.config.fulfillment?.methods.some(m=>m.enabled) || !!c.db.prepare(privateRows+' LIMIT 1').get()
+}
+export function bindKey(c,manifest) {
+  if (needsKey(c)) manifest.recipientCheck=sealPrivate(c.fulfillmentKey?.(),manifest.installId,'transfer:'+manifest.id,true)
+}
+export function checkKey(manifest,key) {
+  if (manifest.recipientCheck!==undefined) {
+    check(typeof manifest.recipientCheck==='string' && manifest.recipientCheck.length<=128)
+    check(openPrivate(key,manifest.installId,'transfer:'+manifest.id,manifest.recipientCheck)===true)
+  }
+}
+
+function settings(text,version,policy,published=false,key) {
   const cfg=storedConfig(JSON.parse(text),registry)
   check(cfg.version===version && cfg.categories.every(cat=>cat.kind===
     (['paper','tools'].includes(cat.id)?'safe':'unknown')) &&
     ['paper','tools'].every(id=>cfg.categories.some(x=>x.id===id)))
-  const c={config:cfg,registry,pilotCurrency:policy.currency,fail}
+  const c={config:cfg,registry,mode:'pilot',pilotCurrency:policy.currency,fulfillmentKey:()=>key,fail}
   c.text=(...args)=>render(c,...args)
   validate(c,cfg)
+  if (published && cfg.fulfillment) validateFulfillment(c,cfg,true)
 }
 
 function employee(r) {
@@ -132,7 +164,7 @@ export function revokeLease(name,r,at) {
   }
 }
 
-export function validateRow(name,r,manifest,index) {
+export function validateRow(name,r,manifest,index,key) {
   const {policy,botId}=manifest
   const allowed=id=>policy.categories.includes(id)
   for (const v of Object.values(r))
@@ -140,7 +172,7 @@ export function validateRow(name,r,manifest,index) {
   switch (name) {
     case 'core_versions':
       check(r.version===index+1)
-      settings(r.config,r.version,policy)
+      settings(r.config,r.version,policy,r.version===manifest.version,key)
       break
     case 'core_settings':
       check(r.id===1 && r.revision>=manifest.version)
@@ -174,16 +206,57 @@ export function validateRow(name,r,manifest,index) {
       break
     }
     case 'goods_lines': amounts(r); break
+    case 'goods_gallery': {
+      const frames=JSON.parse(r.body)
+      check(/^(series|variant):.+$/.test(r.entity) && Array.isArray(frames) &&
+        frames.length===r.count && frames[0]?.thumb===r.thumb && r.body.length<=430000 &&
+        frames.every(f=>[f?.image,f?.thumb].every(v=>typeof v==='string' && v.startsWith('data:image/jpeg;base64,/9j/'))))
+      break
+    }
+    case 'goods_details':
+      check((r.publishedAt===null||natural(r.publishedAt)) && Array.isArray(JSON.parse(r.extras)))
+      break
     case 'trade_orders':
       check(positive(r.seq) && r.expiresAt>r.createdAt && positive(r.termsVersion) && r.termsVersion<=manifest.version)
       order(r)
       break
     case 'trade_revisions': order(r); break
+    case 'trade_fulfillment': {
+      const data=JSON.parse(r.data)
+      check(manifest.recipientCheck && object(data?.method) && Array.isArray(data.events) &&
+        (data.fee===null || natural(data.fee)) && object(openPrivate(key,manifest.installId,r.orderId,r.private)?.recipient))
+      break
+    }
+    case 'trade_profiles':
+      check(r.userId && positive(r.version) && (r.private===null || (manifest.recipientCheck &&
+        object(openPrivate(key,manifest.installId,'profile:'+r.userId,r.private)?.recipient))))
+      break
     case 'store_searches': check(object(JSON.parse(r.criteria))); break
+    case 'store_prefs':
+      check(positive(r.revision) && flag(r.once_only) && ['instant','daytime','daily'].includes(r.cadence))
+      break
+    case 'store_personal':
+      check(telegram(r.user_id) && flag(r.analytics) && flag(r.asked) && natural(r.watermark) &&
+        [null,'pending','review','done'].includes(r.deletion) && (r.profile===null || object(JSON.parse(r.profile))))
+      break
+    case 'store_campaign': check(r.id===1 && natural(r.amount)); break
+    case 'store_invites':
+      check(/^[0-9a-f]{32}$/.test(r.token) && telegram(r.owner) && Array.isArray(JSON.parse(r.variants)) &&
+        natural(r.created) && natural(r.bonus))
+      break
+    case 'store_pairs': check(telegram(r.friend) && natural(r.accepted)); break
+    case 'store_rewards':
+      check(telegram(r.user_id) && telegram(r.friend) && positive(r.amount) && natural(r.created) &&
+        (r.order_id===null ? r.used===null : natural(r.used)))
+      break
+    case 'store_steps': check(natural(r.at) && r.stage && r.source); break
+    case 'store_finance': check(natural(r.received) && natural(r.expense)); break
+    case 'store_digest': check(r.owner && natural(r.since) && natural(r.seen)); break
     case 'telegram_delivery':
       check(r.singleton===1 && (r.bot_id===null || r.bot_id===botId) && r.resume_at>=0)
       break
     case 'telegram_updates': check(r.bot===botId && [0,403,429].includes(r.reported)); break
+    case 'telegram_seen': check(telegram(r.user_id) && natural(r.at)); break
     case 'telegram_consent':
       check(telegram(r.user_id) && flag(r.enabled) && flag(r.blocked) && !(r.enabled && r.blocked) && r.generation>=0)
       break
@@ -207,7 +280,7 @@ export function assertPristine(db) {
     if (!['core_versions','core_users','core_settings','telegram_delivery'].includes(name))
       check(!db.prepare('SELECT 1 FROM '+name+' LIMIT 1').get())
   }
-  for (const name of ['core_sessions','core_recovery'])
+  for (const name of ['core_sessions','core_recovery','telegram_phone'])
     check(!db.prepare('SELECT 1 FROM '+name+' LIMIT 1').get())
   const singleton=name=>{
     const rows=db.prepare('SELECT * FROM '+name+' LIMIT 2').all()
@@ -243,6 +316,8 @@ const mismatch=`
 
 export function verifyStore(shop,manifest) {
   const c=shop.context(job), db=shop.db
+  check(needsKey(c)===!!manifest.recipientCheck)
+  checkKey(manifest,c.fulfillmentKey?.())
   const first=query=>db.prepare(query).get()
   const current=first('SELECT version,config FROM core_versions ORDER BY version DESC LIMIT 1')
   const edit=first('SELECT revision FROM core_settings WHERE id=1')
@@ -254,9 +329,11 @@ export function verifyStore(shop,manifest) {
   const bot=first('SELECT bot_id FROM telegram_delivery WHERE singleton=1')
   check(bot && (bot.bot_id===manifest.botId || (bot.bot_id===null &&
     !first('SELECT 1 FROM telegram_consent LIMIT 1') && !first('SELECT 1 FROM telegram_updates LIMIT 1') &&
-    !first('SELECT 1 FROM telegram_outbox LIMIT 1'))))
+    !first('SELECT 1 FROM telegram_outbox LIMIT 1') && !first('SELECT 1 FROM telegram_seen LIMIT 1'))))
   check(!first('PRAGMA foreign_key_check') && !first(mismatch) &&
     !first('SELECT 1 FROM trade_orders o LEFT JOIN trade_contacts c ON o.id=c.orderId '+
       'LEFT JOIN trade_revisions r ON o.id=r.orderId AND o.version=r.version '+
-      'WHERE c.orderId IS NULL OR r.orderId IS NULL OR r.lines!=o.lines OR r.total!=o.total LIMIT 1'))
+      'LEFT JOIN trade_fulfillment f ON o.id=f.orderId LEFT JOIN core_versions v ON o.termsVersion=v.version '+
+      "WHERE c.orderId IS NULL OR r.orderId IS NULL OR r.lines!=o.lines OR r.total!=o.total OR v.version IS NULL "+
+      "OR (f.orderId IS NULL) != (json_type(v.config,'$.fulfillment') IS NULL) LIMIT 1"))
 }

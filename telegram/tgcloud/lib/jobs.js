@@ -1,11 +1,38 @@
-import { api, kv, tasks } from 'sdk'
+import * as sdk from 'sdk'
 import { configuration, post } from './bridge.js'
 import { reserve } from './access.js'
 import { message } from './buttons.js'
 
+const { api, kv, tasks } = sdk
+
 const validId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)
 const validTime = n => Number.isSafeInteger(n) && n > 0
 const failed = () => { throw new Error('TASK_UNAVAILABLE') }
+
+// The hosted JS runtime may not expose atob or Node's Buffer. Accept only
+// the shop's bounded JPEG thumbnail, never a URL, a file ID or remote options.
+function preview(job) {
+  const {thumb,route,text}=job
+  if (route!=='#/saved' || text.length>1024 || typeof thumb!=='string' || thumb.length>4500 ||
+      typeof sdk.InputFile!=='function' || typeof api.sendPhoto!=='function') return
+  const match=/^data:image\/jpeg;base64,(\/9j\/[A-Za-z0-9+/]+)(={0,2})$/.exec(thumb)
+  if (!match || (match[1].length+match[2].length)%4) return
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  const bytes=new Uint8Array(Math.floor(match[1].length*6/8))
+  let bits=0,value=0,offset=0
+  for (const char of match[1]) {
+    value=(value<<6)|alphabet.indexOf(char)
+    bits+=6
+    if (bits>=8) {
+      bits-=8
+      bytes[offset++]=(value>>>bits)&255
+    }
+  }
+  if (bytes.length<60 || bytes[bytes.length-2]!==255 || bytes[bytes.length-1]!==217 ||
+      (value&((1<<bits)-1))!==0) return
+  try { return new sdk.InputFile(bytes,'preview.jpg',{type:'image/jpeg'}) }
+  catch { return }
+}
 
 // The SDK resolves to the Message itself, and throws BotApiError for a refusal.
 // Neither a missing receipt nor an ambiguous server error permits a resubmit.
@@ -18,10 +45,16 @@ async function send(job, cfg, deadline) {
     const hold = await kv.get('shop.hold.' + chatId, { consistent: true })
     if (hold !== null && hold !== false) return { outcome: 'blocked' }
   } catch { return { outcome: 'failed' } }
-  const msg = message(chatId, { text, buttons: [[{ text: label, route }]] }, cfg.botUsername)
-  if (!msg?.reply_markup || Date.now() >= Math.min(validUntil, deadline)) return { outcome: 'failed' }
+  const controls=Array.isArray(job.buttons)?job.buttons.filter(Array.isArray).map(row=>row.filter(b=>/^hunt:[pd]:[a-f0-9-]{36}:\d+$/.test(b?.data))):[]
+  const msg = message(chatId, { text, buttons: [[{ text: label, route }],...controls] }, cfg.botUsername)
+  if (!msg?.reply_markup) return { outcome: 'failed' }
+  const photo=preview(job)
+  if (Date.now() >= Math.min(validUntil, deadline)) return { outcome: 'failed' }
   try {
-    const result = await api.sendMessage(msg)
+    // Decide the method before sending. Never retry an ambiguous photo as text.
+    const result = photo
+      ? await api.sendPhoto({chat_id:chatId,caption:text,photo,reply_markup:msg.reply_markup})
+      : await api.sendMessage(msg)
     return { outcome: validTime(result?.message_id) && result.chat?.id === chatId ? 'sent' : 'unknown' }
   } catch (error) {
     const code = error?.code

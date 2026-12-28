@@ -1,4 +1,5 @@
-import { h, row, split, stack, grid, card, note, title, btn, field, select, badge, icon } from './ui.mjs'
+import { h, row, split, stack, grid, card, note, title, btn, field, select, badge, icon, check } from './ui.mjs'
+import { scanner, media } from './media.mjs'
 
 const filters = ['all', 'new', 'unpriced', 'hidden', 'low', 'uncovered', 'covered']
 const pageSize = 24
@@ -49,8 +50,8 @@ export function inventoryView(rows, {q = '', categoryId, filter}) {
     if (categoryId && p.categoryId !== categoryId) return false
     if (filter === 'hidden' && p.published || filter === 'unpriced' && p.price != null ||
         filter === 'new' && (p.published || p.price != null) || filter === 'low' && p.stock.free > 2 ||
-        filter === 'covered' && !p.variantCover && !p.seriesCover ||
-        filter === 'uncovered' && (p.variantCover || p.seriesCover)) return false
+        filter === 'covered' && !p.variantCover && !p.seriesCover && !p.thumb ||
+        filter === 'uncovered' && (p.variantCover || p.seriesCover || p.thumb)) return false
     if (!words[0]) return true
     const haystack = normalized([p.title, p.brand, p.label, p.id, p.seriesId, ...Object.values(p.attrs)].join(' '))
     return words.every(word => haystack.includes(word))
@@ -342,17 +343,41 @@ function productList(ctx) {
     search.focus()
   },'quiet')
   const refresh = btn([icon('refresh'),t('refresh')],() => ctx.run(() => ctx.refresh()),'quiet')
+  const bulk=row(),selected=new Map()
+  let selecting=false,rank=null
+  function editSelection(){
+    if(!ui.can('publish')||local)return
+    const action=btn('Скрыть выбранные · '+selected.size,()=>ctx.run(async()=>{
+      const items=[...selected.values()]
+      if(!await ctx.confirm('Скрыть варианты?',stack(items.map(p=>nameOf(p))),'Скрыть',true))return
+      await ctx.write('goods.hideMany',{items:items.map(({id,version})=>({id,version}))})
+      ctx.notify('Скрыто · '+items.length)
+      await ctx.refresh()
+    }),'primary',{disabled:!selected.size})
+    bulk.replaceChildren(btn(selecting?'Отменить выбор':'Выбрать несколько',()=>{
+      selecting=!selecting;selected.clear();editSelection();paint()
+    },'quiet'),...(selecting?[action]:[]))
+  }
+  editSelection()
+  const priority=!local&&ui.can('reports')&&ui.config.features.saved&&btn('Скрытые по спросу',()=>ctx.run(async()=>{
+    const data=await ctx.call('report.rank')
+    rank=new Map(data.items.map(x=>[x.id,x.n]))
+    change({filter:'hidden',ranked:true})
+  }),'quiet')
   root.replaceChildren(
     split(h('h1',null,t('title')),ui.can('content') && btn([icon('plus'),t('create')],() => go('products/new'),'primary')),
     h('div',{class:'d-stack dp-controls'},h('div',{class:'dp-find'},field(t('search'),search),field(t('category'),categories)),
-      filtersBar,h('div',{class:'d-split dp-status'},status,row(reset,refresh))),results,tail)
+      filtersBar,row(priority,scanner(ctx,q=>{search.value=q;change({q,filter:'all'})}),bulk),
+      h('div',{class:'d-split dp-status'},status,row(reset,refresh))),results,tail)
 
   function change(changes) {
+    if(changes.filter&&!changes.ranked)rank=null
     Object.assign(options,changes,{limit:pageSize,focus:null,scroll:0})
     paint()
   }
   function paint(target = {}) {
-    const {rows, count, pinned, limit} = inventoryPage(ctx.items,options,target)
+    const items=rank?[...ctx.items].sort((a,b)=>(rank.get(b.id)||0)-(rank.get(a.id)||0)):ctx.items
+    const {rows, count, pinned, limit} = inventoryPage(items,options,target)
     options.limit = limit
     const visible = rows.slice(0,options.limit)
     for (const button of filtersBar.children) {
@@ -385,8 +410,16 @@ function productList(ctx) {
       if (grouped && p.id !== pinned) return card(subtitle,open,ui.can('content') &&
         btn(t('seriesEdit'),() => go(pathFor(p.id)+'?edit=series')))
       const identity = h('div',{class:'dp-identity'},subtitle,open,badge(t(p.published?'published':'private')))
+      if(rank)identity.append(note('Ожидают · '+(rank.get(p.id)||0)))
+      if(selecting&&p.published)identity.append(check('Выбрать',selected.has(p.id),on=>{
+        if(on&&selected.size>=50){ctx.notify('За один раз можно скрыть до 50 вариантов');paint();return}
+        if(on)selected.set(p.id,{...p})
+        else selected.delete(p.id)
+        editSelection()
+      }))
       return h('section',{class:'d-card dp-line'},
-        local ? h('div',{class:'dp-local-name'},preview(ui,p),identity) : identity,
+        local ? h('div',{class:'dp-local-name'},preview(ui,p),identity) :
+          p.thumb?h('div',{class:'dp-local-name'},h('img',{class:'dp-image',width:64,height:64,src:p.thumb,alt:''}),identity):identity,
         stockLine(t,p.stock),priceEditor(ctx,p,rows[index+1]?.id),ctx.stockActions(p))
     })
     results.replaceChildren(...(rows.length ? entries : [note(t(ctx.items.length?'empty':'emptyCatalog'))]))
@@ -420,6 +453,7 @@ function productDetails(ctx, p) {
     grid(
       card(stockLine(t,p.stock),note(t('stockHint')),ctx.stockActions(p)),
       card(priceEditor(ctx,p),visibility(ctx,p))),
+    ...(ui.mode!=='local'&&ui.mode!=='closed'&&p.kind==='safe'?[media(ctx,p,publicationBlocked(ui.mode,p,cat))]:[]),
     grid(card(split(title(t('variant')),ui.can('content') && btn(t('variantEdit'),() => go(pathFor(p.id)+'?edit=variant'))),
         p.label && h('strong',null,p.label),p.description && h('p',{class:'dp-description'},p.description),
         cat?.fields.filter(f => p.attrs[f.id]).map(f => split(note(f.title),h('span',null,attributeText(ui.mode,p.attrs[f.id],f.unit)))),

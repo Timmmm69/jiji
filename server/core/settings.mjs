@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { plain, validate } from './validate.mjs'
+import { plain, validate, validateFulfillment } from './validate.mjs'
 import { storedConfig } from './config.mjs'
 
 // core_settings and core_versions are created by the core migration.
@@ -37,8 +37,8 @@ function update(c, revision, draft) {
 }
 
 function critical(config) {
-  const { currency, locale, contact, hours, timezone, schedule, features, pages } = config
-  return { currency, locale, contact, hours, timezone, schedule, features, pages: pages.filter(p => p.id !== 'help') }
+  const { currency, locale, contact, hours, timezone, schedule, features, fulfillment, pages } = config
+  return { currency, locale, contact, hours, timezone, schedule, features, fulfillment, pages: pages.filter(p => p.id !== 'help') }
 }
 
 function changes(before, after, path = '') {
@@ -86,6 +86,7 @@ function publish(c, p, restore) {
   if (!source) c.fail('INVALID_STATE')
   // Recheck rights and catalog dependencies at commit time, also on restore.
   const { config } = checked(c, source)
+  if (config.fulfillment) validateFulfillment(c,config,true)
   const version = c.config.version + 1
   const published = { ...config, version }
   c.db.prepare('INSERT INTO core_versions(version,at,actorId,reason,config) VALUES(?,?,?,?,?)')

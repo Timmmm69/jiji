@@ -4,16 +4,22 @@ import { registerHooks } from 'node:module'
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { collect } from '../telegram/build.mjs'
+import { bridge, bridgeSchema } from '../cloud/bridge.mjs'
+import { createShop } from '../server/core/index.mjs'
+import { randomUUID } from 'node:crypto'
 
 // Execute exactly the modules in the cloud distribution. Only the platform
 // module is synthetic. Any undeclared dependency makes the import fail.
 const files = collect(undefined, { cloud: true })
 const sdk = { kv: {}, tasks: {}, api: {}, fetch: (...args) => sdk.http(...args) }
+sdk.InputFile=class InputFile{
+  constructor(bytes,name,options){Object.assign(this,{bytes,name,options})}
+}
 globalThis.telegramCloudFixture = sdk
 const hooks = registerHooks({
   resolve(id, ctx, next) {
     if (id === 'sdk') return {
-      shortCircuit: true, url: 'data:text/javascript,export const {api,kv,tasks,fetch}=globalThis.telegramCloudFixture'
+      shortCircuit: true, url: 'data:text/javascript,export const {api,kv,tasks,fetch,InputFile}=globalThis.telegramCloudFixture'
     }
     if (id.startsWith('shop:') || ctx.parentURL?.startsWith('shop:')) {
       return { shortCircuit: true, url: new URL(id, ctx.parentURL).href }
@@ -90,6 +96,7 @@ function fixture(t) {
     sends.push(msg)
     return { message_id: sends.length, chat: { id: msg.chat_id } }
   }
+  sdk.api.sendPhoto=sdk.api.sendMessage
   sdk.tasks.enqueue = async (name, input, { delay }) => queued.push({ name, input, delay })
   sdk.http = async (url, request) => {
     const { method, headers, body: raw, redirect } = request
@@ -123,8 +130,13 @@ test('Сборки Telegram разделяют расписания, автор�
   })
   for (const [path, source] of files) {
     if (path.startsWith('public/')) {
-      assert.equal(source, original.get(path))
-      assert.doesNotMatch(source, /shop\.bridge|taskSecret|X-Shop-Signature|\/bridge\b/)
+      assert.deepEqual(source, original.get(path))
+      if (path.endsWith('.woff2')) {
+        assert.ok(Buffer.isBuffer(source))
+        assert.equal(source.toString('ascii',0,4),'wOF2')
+        assert.deepEqual(source, readFileSync(new URL('../'+path,import.meta.url)))
+      }
+      assert.doesNotMatch(String(source), /shop\.bridge|taskSecret|X-Shop-Signature|\/bridge\b/)
     } else assert.doesNotMatch(source, /Bearer|allow_paid_broadcast|api\.telegram\.org|node:/)
     if (path.startsWith('tgcloud/tasks/')) assert.equal(original.has(path), false)
   }
@@ -258,6 +270,88 @@ test('Очередь разбита на короткие этапы. В SDK н�
   const url = new URL(first.reply_markup.inline_keyboard[0][0].url)
   assert.equal(url.origin + url.pathname, 'https://t.me/' + f.cfg.botUsername)
   assert.equal(Buffer.from(url.searchParams.get('startapp'), 'base64url').toString(), '#/order/order-1')
+})
+
+const previewBytes=Buffer.from([255,216,255,...Array(80).fill(1),255,217])
+const preview='data:image/jpeg;base64,'+previewBytes.toString('base64')
+
+test('Облако передаёт в SDK только миниатюру совпадения, подпись и безопасные кнопки, повтор не выдаёт фото',async t=>{
+  const f=fixture(t)
+  const shop=createShop({file:':memory:',mode:'demo',now:Date.now})
+  t.after(()=>shop.close())
+  shop.seed()
+  const owner={role:'owner',channel:'desk',id:'owner'}
+  const c=shop.context(owner)
+  c.db.exec(bridgeSchema)
+  const cloud={context:actor=>({...shop.context(actor),cloud:{delivery:true,categories:['paper','tools']}})}
+  const call=(action,input,actor=owner)=>{
+    const result=shop.invoke(actor,{action,input,key:randomUUID()})
+    assert.equal(result.ok,true,action)
+    return result.data
+  }
+  const user={id:'tg:'+buyer.id,role:'buyer',channel:'mini'}
+  c.db.prepare('INSERT INTO telegram_consent (user_id,enabled,at) VALUES(?,1,?)').run(user.id,c.now)
+  call('saved.save',{query:{categoryId:'paper'},notify:true},user)
+  const p=call('goods.save',{product:{title:'Заметки',categoryId:'paper',attrs:{format:'A5'}}}).product
+  call('stock.adjust',{variantId:p.id,qty:3,action:'count',reason:'Пересчёт'})
+  const {version}=call('goods.changeMedia',{id:p.id,version:p.version,scope:'variant',frames:[{image:preview,thumb:preview}],extras:[]})
+  const price=call('goods.price',{id:p.id,version,price:100}).product
+  call('goods.publish',{id:p.id,version:price.version,published:true})
+  let claim
+  const run=request=>bridge(cloud,{...request,nonce:randomUUID(),installId:c.installId,botId:f.cfg.botId,ts:c.now}).data
+  f.next=request=>{claim=request;return run(request)}
+  f.finish=run
+  await minute(input,context())
+  assert.equal(f.sends.length,1)
+  const [msg]=f.sends
+  assert.deepEqual(Object.keys(msg).sort(),['caption','chat_id','photo','reply_markup'])
+  assert.ok(msg.photo instanceof sdk.InputFile)
+  assert.deepEqual(Buffer.from(msg.photo.bytes),previewBytes)
+  assert.equal(msg.photo.options.type,'image/jpeg')
+  assert.match(msg.caption,/Заметки/)
+  assert.equal(msg.chat_id,buyer.id)
+  assert.match(msg.reply_markup.inline_keyboard[1][0].callback_data,/^hunt:p:/)
+  assert.equal(f.calls.at(-1).outcome,'sent')
+  assert.deepEqual(run(claim),{more:false,duplicate:true})
+  assert.doesNotMatch(JSON.stringify(f.calls),/data:image|preview.jpg/)
+})
+
+test('Внешний URL, лишний размер, длинная подпись и чужой маршрут оставляют обычную текстовую отправку',async t=>{
+  const f=fixture(t)
+  const values=[{thumb:'https://outside.invalid/1.jpg'},{thumb:preview+'b'.repeat(4500)},
+    {text:'Я'.repeat(1025)},{route:'#/order/o1'},{thumb:'data:image/jpeg;base64,/9j/invalid'}]
+  f.next=()=>({...job(values.length),route:'#/saved',thumb:preview,...values.shift(),more:values.length>0})
+  await minute(input,context())
+  await f.resume(f.queued[0])
+  assert.equal(f.sends.length,5)
+  assert.ok(f.sends.every(msg=>msg.text&&!msg.photo&&!msg.thumb))
+})
+
+test('При 429 и потере ответа от sendPhoto нет немедленного повтора через sendMessage',async t=>{
+  const f=fixture(t)
+  f.next=()=>({...job(),attempt:1,route:'#/saved',thumb:preview})
+  f.finish=body=>({state:body.outcome==='limited'?'pending':'unknown'})
+  let attempts=0
+  sdk.api.sendPhoto=async()=>{
+    if(++attempts===1)throw {code:429,parameters:{retry_after:9}}
+    throw new Error('timeout')
+  }
+  await minute(input,context())
+  assert.equal(f.calls.at(-1).outcome,'limited')
+  assert.equal(f.queued[0].delay,9)
+  await f.resume(f.queued[0])
+  assert.equal(f.calls.at(-1).outcome,'unknown')
+  assert.equal(attempts,2)
+  assert.equal(f.sends.length,0)
+})
+
+test('В окружении без метода sendPhoto сообщение отправляется текстом',async t=>{
+  const f=fixture(t)
+  delete sdk.api.sendPhoto
+  f.next=()=>({...job(),route:'#/saved',thumb:preview})
+  await minute(input,context())
+  assert.equal(f.sends[0].text,job().text)
+  assert.equal(f.calls.at(-1).outcome,'sent')
 })
 
 test('Пропущенная запись, истёкший срок, неверный чат и лишний маршрут не приводят к отправке', async t => {

@@ -1,5 +1,6 @@
 import { h, btn, field, reason, form, submit, select, day, title, note, row, split, stack, card, grid, badge } from './ui.mjs'
 import { editorTabs, editorSurfaces, sample, editPanel } from './editor.mjs'
+import { closure, deliveryPreview, publicationIssues, deliveryChange } from './fulfillment.mjs'
 
 const isObject=v=>v!==null && typeof v==='object'
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
@@ -50,15 +51,18 @@ function showValue(t,v) {
 function diffRows(ctx,rows,choose=false) {
   const {t}=ctx
   if(!rows.length) return note(t('noChanges'))
-  return stack(...rows.map(r=>card(h('strong',null,r.path.map(k=>t(k)||k).join(' / ')),
-    grid(...['before','after'].map(k=>stack(note(t(choose?k==='before'?'current':'yours':k)),
-      h('div',{class:'d-copy'},showValue(t,r[k]))))),
-    choose&&field(t('action'),select([['current',t('current')],['yours',t('yours')]],'current',v=>{r.mine=v==='yours'})))))
+  return stack(...rows.map(r=>{
+    const delivery=r.path[0]==='fulfillment'&&deliveryChange(ctx,r)
+    return card(h('strong',null,delivery?.label||r.path.map(k=>t(k)||k).join(' / ')),
+      grid(...['before','after'].map(k=>stack(note(t(choose?k==='before'?'current':'yours':k)),
+        h('div',{class:'d-copy'},delivery?delivery.show(r[k]):showValue(t,r[k]))))),
+      choose&&field(t('action'),select([['current',t('current')],['yours',t('yours')]],'current',v=>{r.mine=v==='yours'})))
+  }))
 }
 
 const draft=data=>data.draft??data.published
 export function ownerChanges(published,config) {
-  return ['currency','locale','contact','hours','timezone','schedule','features'].some(k=>!eq(published[k],config[k])) ||
+  return ['currency','locale','contact','hours','timezone','schedule','features','fulfillment'].some(k=>!eq(published[k],config[k])) ||
     !eq(published.pages.filter(p=>p.id!=='help'),config.pages.filter(p=>p.id!=='help'))
 }
 
@@ -103,6 +107,7 @@ function previewPanel(ctx,ed,result,changes) {
             cat.fields.filter(f=>f.filter).map(f=>[f.title,f.unit].filter(Boolean).join(' ')).join(' · ')))),
           ...c.pages.filter((p,i)=>i===0||changes.some(d=>d.path[0]==='pages'&&d.path[1]===p.id))
             .map(p=>stack(title(p.title),h('p',{class:'d-copy'},p.body)))]),
+      ...(c.fulfillment&&['web','mini'].includes(s)?[deliveryPreview(c)]:[]),
       ...extras.map(k=>stack(h('small',null,ed.registry[k].group),h('p',{class:'d-bubble'},copy(k)))))
     for(const [k,value] of Object.entries(c.theme)) if(/^#[\da-f]{6}$/i.test(value)) frame.style.setProperty('--'+k,value)
   }
@@ -120,7 +125,8 @@ export async function settings(ctx) {
     if(!active()) return
     ed=state.edit=load(data)
   }
-  const tabs=editorTabs(ui.mode)
+  const tabs=editorTabs(ui.mode).filter(k=>k!=='fulfillment'||ui.can('settings'))
+  const tabLabel=k=>k==='fulfillment'?'Получение':t(k)
   let tab=tabs.includes(state.tab)?state.tab:'appearance'
   const body=h('div',{class:'d-stack d-edit-body',tabindex:-1}), status=badge(''), actions=h('div',{class:'d-sticky d-row d-editor-actions'})
   const discard=btn(t('discardLocal'),()=>run(async()=>{
@@ -133,11 +139,11 @@ export async function settings(ctx) {
     tab=state.tab=ed.tab=k
     paint()
   }
-  const choose=select(tabs.map(k=>[k,t(k)]),tab,switchTab)
+  const choose=select(tabs.map(k=>[k,tabLabel(k)]),tab,switchTab)
   choose.setAttribute('aria-label',t('settingsTab'))
   choose.className='d-tab-select'
   const tabbar=h('div',{class:'d-tabs',role:'group','aria-label':t('settingsTab')},
-    tabs.map(k=>btn(t(k),()=>switchTab(k),'quiet',{'data-tab':k})))
+    tabs.map(k=>btn(tabLabel(k),()=>switchTab(k),'quiet',{'data-tab':k})))
   const toolbar=h('div',{class:'d-edit-nav'},tabbar,choose,discard)
   root.append(split(h('h1',null,t('settings')),status),toolbar,warning,body,actions)
   const info=()=>{
@@ -164,7 +170,7 @@ export async function settings(ctx) {
     actions.replaceChildren(btn(t('preview'),()=>run(preview),'primary'),
       btn(t('saveDraft'),()=>run(save)))
   }
-  function showIssue(field) {
+  function showIssue(field,reason) {
     const [section,part,group,id,prop]=field.split('.')
     let tab='appearance', key=field, item
     if(section==='categories') {
@@ -185,15 +191,30 @@ export async function settings(ctx) {
       tab='help'
       item=ed.config.pages.find(page=>page.id===part)
       key=group
+    } else if(section==='fulfillment') {
+      if (!tabs.includes('fulfillment')) return
+      tab='fulfillment'
+      item=ed.config.fulfillment?.methods.find(m=>m.id===group)
+      if (item) ed.open.add(item)
     } else if(section==='schedule'||section==='timezone') {
       tab='schedule'
-      key=part||section
+      key=part==='closed'?'exceptions':part||section
     } else if(section!=='theme' && !['name','currency','logo','contact','hours','locale'].includes(section)) return
     switchTab(tab)
     const scope=ed.anchors.get(item)||body
     const target=[...scope.querySelectorAll('[data-field]')].find(el=>el.dataset.field===key) ??
       scope.querySelector('summary,input:enabled:not([readonly])')
     if(target) {
+      if(section==='fulfillment') {
+        const hint=reason==='key_required'?'Для публикации способов администратор должен настроить ключ защиты получателей на сервере.':
+          ['fee','min','freeFrom'].includes(id)?'Введите сумму от 0 до 10 000 000 с точностью до двух знаков после запятой.':
+          ['support','bot'].includes(part)?'Используйте латинские буквы, цифры и подчёркивания. Начните с буквы. Имя бота должно заканчиваться на bot.':
+          reason==='duplicate'?'Значения не должны повторяться.':reason==='required'?'Заполните это поле для публикации.':'Проверьте значение поля.'
+        const alert=h('p',{class:'d-alert',role:'alert'},hint)
+        const container=target.closest('label')||target
+        container.after(alert)
+        target.addEventListener('input',()=>alert.remove(),{once:true})
+      }
       target.setAttribute('aria-invalid','true')
       target.addEventListener('input',()=>target.removeAttribute('aria-invalid'),{once:true})
       target.focus({preventScroll:true})
@@ -212,7 +233,7 @@ export async function settings(ctx) {
         ed[bot?'botSearch':'search']={bot,q:key}
         ed.issue={surface,key}
         switchTab(bot?'bot':'texts')
-      } else if(e.code==='VALIDATION' && typeof field==='string') showIssue(field)
+      } else if(e.code==='VALIDATION' && typeof field==='string') showIssue(field,e.details.reason)
       if(e.code!=='CONFLICT') throw e
       const data=await call('settings.get')
       if(!active())return
@@ -237,10 +258,11 @@ export async function settings(ctx) {
     notify(t('draftSaved'))
     info()
   }
-  async function publish(version,why,changes,revision) {
+  async function publish(version,why,changes,revision,config) {
     const action=version?'restore':'publish'
     const noteText=version&&(ed.draft||ed.dirty)?t('restoreDraft'):t(action+'Hint')
-    if(!await confirm(t(action),stack(noteText,why.value, t('changes')+' · '+changes.length),t(action),!!version)) return
+    const pause=closure(config.fulfillment)
+    if(!await confirm(t(action),stack(noteText,pause&&h('p',{class:'d-alert'},pause),why.value, t('changes')+' · '+changes.length),t(action),!!version||!!pause)) return
     const result=await command(()=>write('settings.'+action,{revision,reason:why.value.trim(),...(version?{version}:{})}))
     if(!result||!active()) return
     state.edit=null
@@ -248,9 +270,9 @@ export async function settings(ctx) {
     notify(t('published')+' · '+result.published.version)
     await ctx.redraw()
   }
-  function approval(version,changes) {
+  function approval(version,changes,config) {
     const why=reason(), revision=ed.revision
-    return form(ctx,()=>publish(version,why,changes,revision),note(t(version?'restoreHint':'publishHint')),
+    return form(ctx,()=>publish(version,why,changes,revision,config),note(t(version?'restoreHint':'publishHint')),
       field(t('reason'),why),submit(t(version?'restore':'publish')))
   }
   async function preview() {
@@ -259,9 +281,13 @@ export async function settings(ctx) {
     if(!result||!active())return
     if(!eq(config,ed.config))return notify(t('stalePreview'))
     const changes=differences(ed.published,result.config)
-    body.replaceChildren(previewPanel(ctx,ed,result,changes),title(t('changes')+' · '+changes.length),
-      diffRows(ctx,changes),...(changes.length&&ui.can('publish')?
-        [ed.dirty||!ed.draft?note(t('onlyDraft')):card(approval(null,changes))]:[]))
+    const issues=publicationIssues(result.config.fulfillment)
+    body.replaceChildren(...(issues.length?[h('section',{class:'d-alert d-stack'},title('Перед публикацией'),
+      note('Черновик можно сохранить сейчас. Нажмите на замечание, чтобы перейти к полю.'),
+      issues.map(issue=>btn(issue.text,()=>showIssue(issue.field,issue.reason??'required'))))]:[]),
+      previewPanel(ctx,ed,result,changes),title(t('changes')+' · '+changes.length),
+      diffRows(ctx,changes),...(changes.length&&ui.can('publish')&&!issues.length?
+        [ed.dirty||!ed.draft?note(t('onlyDraft')):card(approval(null,changes,result.config))]:[]))
     actions.replaceChildren(btn(t('edit'),()=>{paint();top()}))
     if(ed.dirty) actions.append(btn(t('saveDraft'),()=>run(async()=>{
       await save()
@@ -277,7 +303,7 @@ export async function settings(ctx) {
         const changes=differences(ed.published,config)
         details.replaceChildren(diffRows(ctx,changes))
         if(ui.can('publish')&&changes.length) details.append(locked()||(!ui.can('settings')&&ownerChanges(ed.published,config))
-          ? note(t('restoreRestricted')) : approval(v.version,changes))
+          ? note(t('restoreRestricted')) : approval(v.version,changes,config))
         compare.hidden=true
         details.tabIndex=-1
         details.focus()

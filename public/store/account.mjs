@@ -1,5 +1,7 @@
 import {icon} from './art.mjs'
 import {pathOf} from './model.mjs'
+import {engage,channels,receiving,notificationOptions} from './engagement.mjs'
+export {invite} from './engagement.mjs'
 
 export const answers = pages => pages.filter(p=>p.body?.trim())
 export function setup(s) {
@@ -12,6 +14,7 @@ export function setup(s) {
     try { return await task() } finally { busy.delete(name) }
   }
   let revision=0
+  engage(s)
   s.loadSaved=async()=>{
     const ticket=++revision
     const data=await ui.call('saved.list')
@@ -19,6 +22,7 @@ export function setup(s) {
   }
   s.actions.menu=()=>s.open(t('menu'),`<div class="st-menu">
     ${link('#/help',icon('help')+t('menuHelp')+icon('next'))}
+    ${s.accountMenu?.()||''}
     ${web&&!s.local?button('recovery',icon('key')+t('recovery')+icon('next')):''}
     </div>${contact(s)}`)
   s.actions.recovery=()=>{
@@ -44,7 +48,14 @@ export function setup(s) {
     location.reload()
   })
   s.copy=async (value,btn)=>{
-    try { await navigator.clipboard.writeText(value);btn.textContent=raw('copied') }
+    try {
+      await navigator.clipboard.writeText(value)
+      if(!btn.isConnected||btn.dataset.copied)return
+      const children=[...btn.childNodes]
+      btn.dataset.copied='yes'
+      btn.textContent=raw('copied')
+      setTimeout(()=>{btn.replaceChildren(...children);delete btn.dataset.copied},2000)
+    }
     catch {
       const field=document.createElement('textarea')
       field.readOnly=true; field.value=value;field.setAttribute('aria-label',raw('copy'))
@@ -85,11 +96,12 @@ export function setup(s) {
     s.open(t(id?'editSearch':'saveSearch'),`<form data-form="save" class="st-stack">
       <b>${x(s.describe(criteria,variant))}</b><p>${t('savedInfo')}</p>
       ${web?'':`<label class="st-check"><input type="checkbox" name="notify" ${old?.notify?'checked':''}>${t('notification')}</label>`}
+      ${web?'':notificationOptions(s,old)}
       <button class="st-primary">${t(id?'saveEdit':'saveSearch')}</button></form>`)
     s.forms.save=form=>s.once('save',async()=>{
       const p={query:criteria}
-      if (id) p.id=id
-      if (!web) p.notify=form.elements.notify.checked
+      if (id) Object.assign(p,{id,revision:old?.revision})
+      if (!web) Object.assign(p,{notify:form.elements.notify.checked,cadence:form.elements.cadence.value,once:form.elements.once.checked})
       const {existing,search}=await ui.call('saved.save',p)
       if (!form.isConnected) return
       draft.tab='searches'
@@ -106,13 +118,14 @@ function contact(s) {
   if (s.local) return ''
   return `<div class="st-contact"><h3>${t('shopContact')}</h3>
     <b>${x(ui.config.contact)||t('noContact')}</b><p>${x(ui.config.hours)}</p>
-    ${ui.config.contact?button('copyContact',icon('copy')+t('copyContact'),'st-link'):''}</div>`
+    ${channels(s)}${ui.config.contact?button('copyContact',icon('copy')+t('copyContact'),'st-link'):''}</div>`
 }
 export function help(s) {
   const {ui,t,x,button}=s
   const pages=answers(ui.config.pages)
   s.show(`<div class="st-narrow"><div class="st-row"><h1>${t('menuHelp')}</h1>
     ${pages.length?button('expand',t('expand'),'st-link'):''}</div>
+    ${receiving(s)}${!s.local&&ui.config.fulfillment?'<h2>Правила магазина</h2>':''}
     ${pages.map(p=>`<details class="st-topic"><summary>${x(p.title)}</summary><p>${x(p.body)}</p></details>`).join('') || t('emptyHelp')}
     ${contact(s)}${ui.surface==='web'&&!s.local?button('recovery',icon('key')+t('recovery'),'st-secondary'):''}</div>`)
   s.actions.expand=el=>{
@@ -128,6 +141,7 @@ export async function saved(s) {
   if(!s.live())return
   const {ui,t,x,button,link,draft,record}=s
   const tabKeys=['favorites','searches','arrivals']
+  if(ui.surface==='mini'&&window.__jijiArrivals){draft.tab='arrivals';window.__jijiArrivals=false}
   if (tabKeys.includes(record.tab)) draft.tab=record.tab
   const web=ui.surface==='web' || s.local
   function searchRow(row) {
@@ -136,37 +150,49 @@ export async function saved(s) {
     return `<article class="st-row-card" data-search="${x(id)}">
       <h2>${x(s.describe(query,variant))}</h2>
       <p>${paused?t('paused'):count?t('matches',{count}):t('noMatch')}</p>
+      ${!web&&notify?`<p>${row.once?'Одно сообщение · ':''}${row.cadence==='daily'?'Раз в день в 18:00':row.cadence==='daytime'?'С 09:00 до 21:00':'В любое время'} · ${x(ui.config.timezone)}</p>`:''}
+      ${row.preview?.length?`<details class="st-topic"><summary>В наличии сейчас</summary>${row.preview.map(v=>link(pathOf(v),x(v.title+' · '+v.label)+' · '+s.money(v.price),'st-link')).join('')}</details>`:''}
       <div class="st-buttons">
       ${button('view',t('viewResults'),'st-primary',field)}
       ${button('edit',t('change'),'st-secondary',field)}
       ${button('pause',t(paused?'resumeSearch':'pause'),'st-link',field)}
-      ${web?'':button('notify',t(notify?'notifyOff':'notifyOn'),'st-link',field)}
+      ${web?'':button('notify',t(notify?'notifyOff':'notifyOn'),'st-link',field)+button('frequency','Частота сообщений','st-link',field)}
       ${button('deleteSearch',icon('trash')+t('remove'),'st-link',field)}</div></article>`
   }
   function arrivalRow(a) {
     const matches=s.saved.searches.filter(r=>a.searches.includes(r.id))
     return `<article class="st-row-card">
-      <small>${t(a.kind==='new'?'newArrival':'restock')} · ${x(s.date(a.at))}</small>
+      <small>${a.query?'По предпочтениям':t(a.kind==='new'?'newArrival':'restock')} · ${x(s.date(a.at))}</small>
+      ${!web?`<div class="st-thumb">${s.artwork(a.variant)}</div>`:''}
       <h2>${x(a.variant.title)} · ${x(a.variant.label)}</h2>
+      ${a.query?`<p>${x(s.describe(a.query))}</p>`:''}
       ${matches.map(r=>`<p>${t('because',{label:s.describe(r.query,r.variant)})}</p>`).join('')}
-      <div class="st-row"><b>${s.money(a.variant.price)}</b>${s.local?s.stock(a.variant):''}${link(pathOf(a.variant),t('viewResults'),'st-secondary')}</div></article>`
+      <div class="st-row"><b>${s.money(a.variant.price)}</b>${s.stock(a.variant)}${link(pathOf(a.variant),t('viewResults'),'st-secondary')}</div></article>`
   }
   s.drawSaved=()=>{
     if(!s.live())return
-    const {favorites,searches,arrivals}=s.saved
+    const {favorites,searches,arrivals,picks=[]}=s.saved
+    const suggestions=picks.filter(p=>!arrivals.some(a=>a.variant.id===p.variant.id))
+    const emptyArrivals=()=>web?s.empty('watch','arrivalEmpty','arrivalInfo'):
+      `<div class="st-empty"><h2>${!searches.length&&!s.saved.profile?'Настройте подборку':!s.saved.profile&&searches.every(r=>r.paused)?'Все поиски на паузе':'Новых совпадений пока нет'}</h2>
+      <p>${s.saved.profile?'Здесь появятся подходящие новинки за последние семь дней.':'Сохраните запрос в каталоге или укажите предпочтения.'}</p>
+      ${searches.length?button('tab','Проверить поиски','st-secondary','data-tab="searches"'):link('#/catalog',t('returnCatalog'),'st-primary')}</div>`
     const tab=draft.tab
     s.save({tab})
     s.show(`<h1>${t('saved')}</h1>
-      <div class="st-tabs" role="group" aria-label="${t('saved')}">${tabKeys.map(k=>button('tab',t(k)+' <small>'+s.saved[k].length+'</small>',
+      <div class="st-tabs" role="group" aria-label="${t('saved')}">${tabKeys.map(k=>button('tab',t(k)+' <small>'+(s.saved[k].length+(k==='arrivals'?suggestions.length:0))+'</small>',
         'st-category',`data-tab="${k}" aria-pressed="${k===tab}"`)).join('')}</div>
       ${tab==='favorites'?favorites.length?s.grid(favorites):s.empty('saved','favoritesEmpty','favoritesInfo'):
-        `<div class="st-narrow">${tab==='searches'?searches.map(searchRow).join('')||s.empty('bookmark','searchesEmpty','searchesInfo'):
-          arrivals.map(arrivalRow).join('')||s.empty('watch','arrivalEmpty','arrivalInfo')}</div>`}`)
+        `<div class="st-narrow">${tab==='searches'?
+          `<div class="st-buttons">${button('newSearch','Добавить поиск','st-secondary')}</div>${s.botState?.()||''}`+
+          (searches.map(searchRow).join('')||s.empty('bookmark','searchesEmpty','searchesInfo')):
+          (web?'':button('preferences','Мои предпочтения','st-secondary'))+
+          (arrivals.map(arrivalRow).join('')+suggestions.map(p=>arrivalRow({...p,searches:[]})).join('')||emptyArrivals())}</div>`}`)
   }
   const get=el=>s.saved.searches.find(r=>r.id===el.dataset.id)
   const update=(el,field)=>s.once(el.dataset.id,async()=>{
     const row=get(el)
-    await ui.call('saved.update',{id:row.id,[field]:!row[field]})
+    await ui.call('saved.update',{id:row.id,revision:row.revision,[field]:!row[field]})
     await s.loadSaved()
     if(!s.live())return
     s.drawSaved()
@@ -174,6 +200,18 @@ export async function saved(s) {
     target?.focus({preventScroll:true})
   })
   Object.assign(s.actions,{
+    newSearch:()=>s.go('#/catalog',false,{query:{},searchFocus:true}),
+    frequency:el=>{
+      const r=get(el)
+      s.open('Настройки поиска',`<form data-form="frequency" class="st-stack">${notificationOptions(s,r)}
+      <button class="st-primary">Сохранить</button></form>`)
+      one('details',s.dialog).open=true
+      s.forms.frequency=form=>s.once('frequency',async()=>{
+        await ui.call('saved.update',{id:r.id,revision:r.revision,once:form.elements.once.checked,cadence:form.elements.cadence.value})
+        await s.loadSaved()
+        if(s.live())s.close(()=>s.drawSaved())
+      })
+    },
     tab:el=>{draft.tab=el.dataset.tab;s.save({scroll:0,returnLink:null});s.drawSaved();s.one('[data-tab][aria-pressed=true]').focus()},
     view:el=>{const r=get(el);s.go(r.variant?pathOf(r.variant):'#/catalog',false,{query:r.query,depth:16})},
     edit:el=>{
@@ -186,7 +224,7 @@ export async function saved(s) {
       s.open(t('deleteSearch'),`<p>${x(s.describe(r.query,r.variant))}</p>
         <p>${t('deleteInfo')}</p>${button('removeSearch',t('remove'),'st-primary')}`)
       s.actions.removeSearch=btn=>s.once('remove',async()=>{
-        await ui.call('saved.delete',{id:r.id})
+        await ui.call('saved.delete',{id:r.id,revision:r.revision})
         await s.loadSaved()
         if (!s.live()) return
         const done=()=>{s.drawSaved();s.toast(t('searchDeleted'));s.one('[data-tab][aria-pressed=true]')?.focus({preventScroll:true})}

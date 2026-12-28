@@ -43,4 +43,7 @@ ALTER TABLE telegram_updates ADD COLUMN reported INTEGER NOT NULL DEFAULT 0;
 UPDATE telegram_outbox SET consent_generation=-1 WHERE NOT EXISTS (
   SELECT 1 FROM telegram_consent WHERE user_id=telegram_outbox.user_id AND enabled=1
 );
+`,`
+CREATE TABLE telegram_seen(user_id TEXT PRIMARY KEY,at INTEGER NOT NULL) STRICT;
+CREATE TABLE telegram_phone(user_id TEXT PRIMARY KEY,challenge TEXT NOT NULL,expires INTEGER NOT NULL,phone TEXT) STRICT;
 `]

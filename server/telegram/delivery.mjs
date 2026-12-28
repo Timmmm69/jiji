@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { current, render, sameConsent } from './events.mjs'
 import { buyer, consent, demoId, iso, job, stop, validUser } from './policy.mjs'
+import { dailyBatch,markDelivered,searchDue } from './search.mjs'
 
 const lease = 60000
 const maxTries = 4
@@ -90,6 +91,7 @@ function retry(c, { id, reason, expectedState, expectedAttempts }) {
 // The claim has no external effect. A lost claim can be recovered. Once sending was
 // committed the network may have accepted the message and recovery must stop.
 export function claim(c, { recoverOnly = false }) {
+  if(!c.cloud)c.db.prepare('DELETE FROM telegram_phone WHERE expires<=?').run(c.now)
   const cap=c.cloud ? 128 : -1
   c.db.prepare(`UPDATE telegram_attempts SET outcome='unknown',finished=? WHERE rowid IN
     (SELECT rowid FROM telegram_attempts WHERE outcome='sending' AND at<=? LIMIT ?)`).run(c.now, c.now - lease, cap)
@@ -122,6 +124,14 @@ export function start(c, { id, ticket, permitted }) {
     c.db.prepare("UPDATE telegram_outbox SET state='skipped',at=?,ticket=NULL WHERE id=?").run(c.now, id)
     return { ready: false }
   }
+  if(row.type==='saved.match'&&JSON.parse(row.payload).cadence!=='instant'&&JSON.parse(row.payload).cadence){
+    const due=searchDue(c.now,'daytime',c.config.timezone)
+    if(due>c.now){
+      c.db.prepare("UPDATE telegram_outbox SET state='pending',ticket=NULL,due=?,at=? WHERE id=?").run(due,c.now,id)
+      return {ready:false}
+    }
+  }
+  dailyBatch(c,row,current)
   c.db.prepare("UPDATE telegram_outbox SET state='sending',attempts=attempts+1,retries=retries+1,at=? WHERE id=?")
     .run(c.now, id)
   c.db.prepare("INSERT INTO telegram_attempts(ticket,notification,at,outcome) VALUES(?,?,?,'sending')")
@@ -158,7 +168,11 @@ export function finish(c, { id, ticket, outcome, retryAfter, retry }) {
     state = !sameConsent(c, row) ? 'skipped' : row.retries >= maxTries || (c.cloud && !retry) ? 'failed' : 'pending'
   }
   c.db.prepare('UPDATE telegram_attempts SET outcome=?,finished=? WHERE ticket=?').run(outcome, c.now, ticket)
-  c.db.prepare('UPDATE telegram_outbox SET state=?,ticket=NULL,due=?,at=? WHERE id=?').run(state, due, c.now, id)
+  if(state==='sent'&&row.type==='saved.match'){
+    for(const delivered of c.db.prepare("SELECT * FROM telegram_outbox WHERE ticket=? AND state='sending'").all(ticket))
+      markDelivered(c,delivered)
+  }
+  c.db.prepare("UPDATE telegram_outbox SET state=?,ticket=NULL,due=?,at=? WHERE ticket=? AND state='sending'").run(state, due, c.now, ticket)
   if (outcome === 'blocked' && sameConsent(c, row)) stop(c, row.user_id, true)
   return { state }
 }
@@ -180,15 +194,24 @@ function classify(result) {
   return { outcome: 'unknown' }
 }
 
-async function deliver({ chatId, text, route, label }, env) {
+async function deliver({ chatId, text, route, label, buttons=[], thumb }, env) {
   const startapp = Buffer.from(route).toString('base64url')
   const url = 'https://t.me/' + env.SHOP_TG_USERNAME + '?startapp=' + startapp
-  const res = await fetch('https://api.telegram.org/bot' + env.SHOP_TG_TOKEN + '/sendMessage', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, text, link_preview_options: { is_disabled: true },
-      reply_markup: { inline_keyboard: [[{ text: label, url }]] } })
-  })
+  const reply_markup={inline_keyboard:[[{text:label,url}],...buttons.map(row=>row.map(b=>({text:b.text,callback_data:b.data})))]}
+  const photo=text.length<=1024&&thumb?.startsWith('data:image/jpeg;base64,')
+  const payload={method:'POST',redirect:'error',signal:AbortSignal.timeout(8000)}
+  if(photo){
+    const data=new FormData()
+    data.set('chat_id',String(chatId))
+    data.set('caption',text)
+    data.set('reply_markup',JSON.stringify(reply_markup))
+    data.set('photo',new Blob([Buffer.from(thumb.slice(23),'base64')],{type:'image/jpeg'}),'preview.jpg')
+    payload.body=data
+  }else{
+    payload.headers={'content-type':'application/json'}
+    payload.body=JSON.stringify({chat_id:chatId,text,link_preview_options:{is_disabled:true},reply_markup})
+  }
+  const res=await fetch('https://api.telegram.org/bot'+env.SHOP_TG_TOKEN+(photo?'/sendPhoto':'/sendMessage'),payload)
   const body = await res.json()
   if (res.ok) {
     if (body?.ok !== true || !Number.isSafeInteger(body.result?.message_id)

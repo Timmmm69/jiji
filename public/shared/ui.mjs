@@ -1,6 +1,6 @@
 const identityChanges = new Set(['auth.login', 'auth.logout', 'auth.accept', 'auth.restore'])
 const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
-const colors = { bg: '--bg', text: '--text', accent: '--accent', onAccent: '--on-accent' }
+const colors = { action: '--action', bg: '--bg', text: '--text', accent: '--accent', onAccent: '--on-accent' }
 const hex = /^#[a-f\d]{6}$/i
 const rgb = color => color.slice(1).match(/../g).map(part => parseInt(part, 16))
 
@@ -82,7 +82,7 @@ export async function createUI({ surface, transport, onRetire }) {
     return Object.assign(new Error(message), { code, details })
   }
 
-  async function send(request) {
+  async function send(request, signal) {
     const expected = identity
     // Leave manual reads immediate. During a budget warning slow down only idle
     // queue refreshes, without keeping a second copy of employee data in the browser.
@@ -107,18 +107,19 @@ export async function createUI({ surface, transport, onRetire }) {
     const response = await fetch(endpoint, {
       method: 'POST', headers, body: JSON.stringify(request),
       mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-      signal: AbortSignal.timeout?.(60_000)
+      signal: signal && AbortSignal.any && AbortSignal.timeout ?
+        AbortSignal.any([signal,AbortSignal.timeout(60_000)]) : signal || AbortSignal.timeout?.(60_000)
     })
     ui.reduce=response.headers?.get?.('X-Shop-Reduce')==='1'
     return response.json()
   }
 
-  async function call(action, input = {}, key = crypto.randomUUID()) {
+  async function call(action, input = {}, key = crypto.randomUUID(), signal) {
     if (retired) throw failure('UNAUTHORIZED')
     const expected = identity
     let result
     try {
-      result = await (transport ?? send)({ action, input, key })
+      result = await (transport ?? send)({ action, input, key },signal)
     } catch {
       throw failure()
     }

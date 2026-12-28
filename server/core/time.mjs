@@ -8,17 +8,25 @@ export function workAfter(config,start,hours) {
     const date=a.year+'-'+a.month+'-'+a.day
     const mins=Number(a.hour)*60+Number(a.minute)
     const day=new Date(date).getUTCDay()||7
-    return {mins,open:s.days.includes(day)&&!s.closed.includes(date),offset:Date.parse(date)+mins*60000-t}
+    return {date,mins,open:s.days.includes(day)&&!s.closed.includes(date),offset:Date.parse(date)+mins*60000-t}
   }
   const minutes=str=>Number(str.slice(0,2))*60+Number(str.slice(3))
+  const exceptions=new Map()
+  for (const {date,open,close} of s.exceptions??[]) {
+    if (!exceptions.has(date)) exceptions.set(date,[])
+    exceptions.get(date).push([minutes(open), minutes(close)])
+  }
+  for (const slots of exceptions.values()) slots.sort((a,b)=>a[0]-b[0])
   const open=minutes(s.open),close=minutes(s.close)
   let t=Math.floor(start/60000)*60000, remaining=Math.round(hours*3600000)
   if (!Number.isSafeInteger(t)||!Number.isSafeInteger(remaining)||remaining<0||close<=open||!s.days.length) throw RangeError()
   if (!remaining) return new Date(start).toISOString()
   while (remaining>0) {
     const here=local(t)
-    const working=here.open&&here.mins>=open&&here.mins<close
-    const next=!here.open||here.mins>=close?1440:working?close:open
+    const slots=exceptions.get(here.date)??(here.open?[[open,close]]:[])
+    const slot=slots.find(([,end])=>here.mins<end)
+    const working=slot&&here.mins>=slot[0]
+    const next=slot?(working?slot[1]:slot[0]):1440
     let end=t+(next-here.mins)*60000
     if (local(end).offset!==here.offset) {
       let lo=t
