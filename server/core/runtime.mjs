@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { actions as auth, persistSession } from './auth.mjs'
 import { actions as settings } from './settings.mjs'
-import { dictionary, names, project, render, storedConfig } from './config.mjs'
+import { dictionary, liquidPilot, names, project, render, storedConfig } from './config.mjs'
 import { digest, migrate, transaction } from './db.mjs'
 import { Failure, fail, resolveActor, visible, canDisplay, writeAudit } from './access.mjs'
 import { workAfter } from './time.mjs'
@@ -35,14 +35,16 @@ function replay(c,row,signature,action) {
   }
   return result
 }
-function policyFor(mode,pilot) {
+function policyFor(mode,pilot,cloud) {
   if (mode==='demo') return {categories:['paper','tools']}
   if (mode==='closed'||mode==='local') return {categories:[]}
   if (mode!=='pilot'||typeof pilot?.market!=='string'||!/^[A-Z]{2}$/.test(pilot.market)||
       !Intl.supportedValuesOf('currency').includes(pilot.currency)||
       !Number.isSafeInteger(pilot.termsVersion)||pilot.termsVersion<1||pilot.https!==true) throw Error('Нет явного допуска пилота')
+  const permitted=!cloud && liquidPilot(mode,pilot) ? ['liquid'] : ['paper','tools']
   if (pilot.telegram===true&&(!Array.isArray(pilot.categories)||!pilot.categories.length||
-      !pilot.categories.every(x=>['paper','tools'].includes(x)))) throw Error('Проверьте категории пилота')
+      !pilot.categories.every(x=>permitted.includes(x))))
+    throw Error('Проверьте категории пилота')
   const categories=pilot.telegram===true ? [...new Set(pilot.categories)].sort() : []
   return {categories,market:pilot.market,currency:pilot.currency,termsVersion:pilot.termsVersion}
 }
@@ -52,7 +54,7 @@ const session = {access:'public',run(c) {
     ...(!telegram(c.actor.channel)?{csrf:c.session?.csrf??null}:{})}
 }}
 export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,pilot,cloud,localRegistry},openDatabase,defaultModules) {
-  const policy=policyFor(mode,pilot)
+  const policy=policyFor(mode,pilot,cloud)
   const partial=modules!==undefined
   const local=mode==='local'
   if (local && (cloud || pilot || partial || !localRegistry)) throw Error('Используйте отдельный локальный запуск.')

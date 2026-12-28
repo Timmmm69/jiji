@@ -18,10 +18,10 @@ const ownId = 'tg:' + chat.id
 const ok = r => { assert.equal(r.ok, true, JSON.stringify(r.error)); return r.data }
 const contact = 'Условный покупатель'
 
-function setup(t, mode = 'demo') {
+function setup(t, mode = 'demo', pilot = {}) {
   let now = Date.parse('2026-12-28T10:00:00Z'), sequence = 0
   const shop = createShop({ file: ':memory:', mode, now: () => now, modules: { goods, store, trade, telegram },
-    pilot: { https: true, market: 'ZZ', termsVersion: 2, currency: 'EUR', telegram: true, categories: ['paper'] } })
+    pilot: { https: true, market: 'ZZ', termsVersion: 2, currency: 'EUR', telegram: true, categories: ['paper'], ...pilot } })
   t.after(() => shop.close())
   if (mode === 'demo') shop.seed()
   const call = (action, input = {}, actor = owner, key = randomUUID()) => shop.invoke(actor, { action, input, key })
@@ -522,6 +522,47 @@ test('Policy change denies prior keys, direct routes, imports, deliveries, help 
   assert.equal(f.shop.db.prepare('SELECT enabled FROM telegram_consent WHERE user_id=?').get(ownId).enabled, 0)
   const closed = setup(t, 'closed')
   denied(await closed.mini('session.get'))
+})
+
+test('MG · liquid requires a dedicated pilot and explicit Telegram opt-in', t => {
+  const pilot = { https: true, market: 'MG', currency: 'MGA', termsVersion: 2, telegram: true, categories: ['liquid'] }
+  for (const change of [{ market: 'ZZ' }, { categories: ['paper','liquid'] }, { categories: ['device'] }]) {
+    assert.throws(() => setup(t, 'pilot', { ...pilot, ...change }), /категории пилота/)
+  }
+  assert.throws(() => createShop({ file: ':memory:', mode: 'pilot', pilot, cloud: {} }), /категории пилота/)
+  for (const change of [{ telegram: false }, { categories: ['paper'] }]) {
+    const f = setup(t, 'pilot', { ...pilot, ...change })
+    assert.ok(!f.shop.context(owner).config.categories.some(cat => cat.id === 'liquid'))
+  }
+})
+
+test('MG · bot and Mini App share orders for liquids with and without nicotine', async t => {
+  const f = setup(t, 'pilot', { market: 'MG', currency: 'MGA', categories: ['liquid'] })
+  const env = { SHOP_TG_BRIDGE: '1', SHOP_TG_BOT_ID: '7654321', SHOP_TG_SECRET: randomUUID() }
+  const bridge = async data => (await telegram.handle({ shop: f.shop, path: '/bridge',
+    body: { ...data, installId: f.shop.installId, botId: env.SHOP_TG_BOT_ID, nonce: randomUUID(), ts: f.shop.now() },
+    headers: { authorization: 'Bearer ' + env.SHOP_TG_SECRET } }, env)).body
+  const mini = (action, input = {}) => bridge({ type: 'mini', userId: chat.id, request: { action, input, key: randomUUID() } })
+  for (const strength of ['0 мг', '20 мг']) {
+    const { id } = ok(f.call('goods.save', { product: { categoryId: 'liquid', title: 'Образец ' + strength,
+      attrs: { flavor: 'Яблоко', volume: '30 мл', strength } } })).product
+    ok(f.call('stock.adjust', { variantId: id, action: 'count', qty: 2, reason: 'Проверка' }))
+    ok(f.call('goods.price', { id, version: 1, price: 10000 }))
+    ok(f.call('goods.publish', { id, version: 2, published: true }))
+  }
+  assert.equal((await mini('session.get')).error.code, 'CHANNEL_CLOSED')
+  f.publish(config => { config.currency = 'MGA' })
+  const { config } = ok(await mini('session.get'))
+  assert.deepEqual(config.categories.map(cat => cat.id), ['liquid'])
+  const command = async (text, id) => ok(await bridge({ type: 'update', update: { update_id: id, message: { chat, from, text } } })).reply
+  assert.equal((await command('/start', 1)).buttons[0][0].route, '#/catalog')
+  const { items } = ok(await mini('catalog.search', { inStock: true }))
+  assert.deepEqual(items.map(item => item.variant.attrs.strength).sort(), ['0 мг', '20 мг'])
+  const lines = items.map(({ variant: v }) => ({ variantId: v.id, price: v.price, version: v.version, qty: 1 }))
+  const { order } = ok(await mini('order.create', { termsVersion: 2, contact, lines }))
+  assert.ok((await command('/orders', 2)).text.includes(order.number))
+  f.publish(config => { config.name = 'Новая редакция' })
+  assert.equal((await mini('catalog.search')).error.code, 'CHANNEL_CLOSED')
 })
 
 test('Bridge requires a configured bot, service header, install, expiry and unique nonce', async t => {

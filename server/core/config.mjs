@@ -46,14 +46,19 @@ function category(id,title,fields,kind='safe') {
     required:false,filter:true,values:[],aliases:[]
   }))}
 }
-export function defaults(mode,registry) {
+export function liquidPilot(mode,policy) {
+  return mode==='pilot' && policy?.market==='MG' && policy.categories?.length===1 && policy.categories[0]==='liquid'
+}
+export function defaults(mode,registry,policy) {
   const local=mode==='local'
-  const categories=local?[]:[
+  const liquids=liquidPilot(mode,policy)
+  const categories=local||liquids?[]:[
     category('paper','Блокноты',{format:'Формат',color:'Цвет'}),
     category('tools',mode==='demo'?'Для письма':'Письменные принадлежности',{color:'Цвет',size:'Размер'})
   ]
+  if (mode==='closed'||local||liquids) categories.push(
+    category('liquid','Жидкости',{flavor:'Вкус',volume:'Объём',strength:'Крепость',mark:'Маркировка'},liquids?'safe':'regulated'))
   if (mode==='closed'||local) categories.push(
-    category('liquid','Жидкости',{flavor:'Вкус',volume:'Объём',strength:'Крепость',mark:'Маркировка'},'regulated'),
     category('plate',local?'Никотиновые пластинки':'Пластины',{flavor:'Вкус',mark:'Маркировка'},'regulated'),
     category('cartridge','Картриджи',{compatibility:'Совместимость',version:'Версия',volume:'Объём',resistance:'Сопротивление'},'regulated'),
     category('device','Устройства',{model:'Модель',color:'Цвет'},'regulated'))

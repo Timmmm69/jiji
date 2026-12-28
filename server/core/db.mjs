@@ -70,7 +70,7 @@ export function migrate(db,modules,mode,now,ownerPassword,registry,policy) {
     let install=db.prepare('SELECT * FROM core_install').get()
     if (!install) {
       db.prepare('INSERT INTO core_install(id,mode,policy) VALUES(?,?,?)').run(bootstrap?.installId??randomUUID(),mode,JSON.stringify(policy))
-      const config=defaults(mode,registry)
+      const config=defaults(mode,registry,policy)
       db.prepare('INSERT INTO core_versions VALUES(1,?,?,?,?)').run(new Date(now).toISOString(),'system','Начальная настройка',JSON.stringify(config))
       db.exec('INSERT INTO core_settings VALUES(1,1,NULL)')
       if (ownerPassword) db.prepare("INSERT INTO core_users VALUES('owner','owner','owner','[]',1,?,NULL,NULL)").run(bootstrap?.hash??hashPassword(ownerPassword))
