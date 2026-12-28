@@ -87,8 +87,13 @@ async function boot() {
     list.append(action)
   }
 
-  function show(text, rows = [], own = false) {
+  function show(text, rows = [], own = false, thumb) {
     const bubble = element('div', null, own ? 'outgoing' : 'incoming')
+    if(typeof thumb==='string'&&thumb.startsWith('data:image/jpeg;base64,')){
+      const img=document.createElement('img')
+      img.src=thumb;img.alt='Фото товара';img.width=96
+      bubble.append(img)
+    }
     bubble.append(element('p', text))
     for (const row of rows) {
       const actions = element('div', null, 'actions')
@@ -144,7 +149,7 @@ async function boot() {
         if (!unread.length) status.textContent = t('Empty')
         for (const item of unread) {
           seen.add(item.id)
-          show(item.text, [[{ text: t('Open'), route: item.route }]])
+          show(item.text, [[{ text: t('Open'), route: item.route }],...(item.buttons||[])],false,item.thumb)
         }
       }
     } catch (error) {

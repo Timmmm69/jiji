@@ -34,6 +34,25 @@ function fixture(products, free = {}) {
   return { context, run, search: query => run('search', query) }
 }
 
+test('Только корзина видимого товара сообщает о временном резерве без подробностей заказа',()=>{
+  const {context,run}=fixture([product('a'),product('b',{published:false})])
+  const stock={free:0,reserved:12,physical:12,expiresAt:9999,user:'private'}
+  context.mode='pilot'
+  context.s.trade.stock=()=>stock
+  const cart=()=>run('cart',{ids:['a','b']}).items
+  const detail=run('item',{seriesId:'a'}).variants[0]
+  assert.equal('temporaryReserved' in detail,false)
+  assert.deepEqual(cart(),[{...detail,temporaryReserved:true}])
+  for(const key of ['reserved','physical','expiresAt','user'])assert.equal(key in cart()[0],false)
+  context.mode='local'
+  assert.equal('temporaryReserved' in cart()[0],false)
+  context.mode='demo'
+  stock.free=1
+  assert.equal('temporaryReserved' in cart()[0],false)
+  stock.free=stock.reserved=0
+  assert.equal('temporaryReserved' in cart()[0],false)
+})
+
 test('U2 · одна серия, фильтры, остаток и открытие относятся к одному варианту', () => {
   const { search, run, context } = fixture([
     product('a', { seriesId: 's', price: 15000 }),
@@ -193,4 +212,50 @@ test('Три страницы в demo через ядро с реальным с
   const c = shop.context(actor)
   assert.equal(variant.free, trade.services.stock(c, variant.id).free)
   assert.deepEqual(call('catalog.cart', { ids: [variant.id] }).items, [variant])
+})
+
+test('Бренды объединяются внутри группы и пересекаются с остальными фильтрами',()=>{
+  const {context,search}=fixture([product('a'),product('b',{brand:'Луч',price:17000}),product('c',{brand:'Век'})])
+  const query=normalizeQuery(context,{brands:['Лист','луч','ЛИСТ']})
+  assert.equal(search(query).total,2)
+  assert.equal(search({...query,max:12000}).items[0].variant.id,'a')
+  assert.equal(canonical(query),canonical({brands:['Луч','Лист']}))
+  assert.equal(canonical(normalizeQuery(context,{brands:['Лист']})),canonical({brand:'Лист'}))
+  for (const bad of [{brand:'x',brands:['y']},{brands:1},{brands:['a',0]},{brands:Array(101).fill('a')}]) {
+    assert.throws(()=>search(bad),{code:'VALIDATION'})
+  }
+})
+
+test('Код варианта, артикул, количество доступных вариантов и сортировка учитывают видимость',()=>{
+  const {search}=fixture([
+    product('variant-1',{publishedAt:5,seriesId:'s'}),product('second',{publishedAt:4,seriesId:'s'}),
+    product('other',{sku:'ST-22',publishedAt:7}),product('empty',{publishedAt:9}),
+    product('hidden',{published:false,seriesId:'s',sku:'ST-111',publishedAt:22}),
+    product('another',{kind:'regulated',sku:'ST-111',publishedAt:23})
+  ],{empty:0,second:0})
+  const row=search({q:'VARIANT-1'}).items[0]
+  assert.equal(row.variant.variantCode,'variant-1')
+  assert.equal(row.variant.sku,undefined)
+  assert.equal(row.availableCount,1)
+  assert.equal(row.variantCount,2)
+  assert.equal(search({q:'st-22'}).items[0].variant.sku,'ST-22')
+  assert.equal(search({q:'ST-111'}).total,0)
+  assert.deepEqual(search({sort:'newest',inStock:false}).items.map(i=>i.variant.id),['other','variant-1','empty'])
+})
+
+test('Галерея ограничена выбранным вариантом, выдача не раздаёт полные фотографии',()=>{
+  const media={seriesId:'s',thumb:'mini',imageScope:'series',imageCount:2,thumbs:['mini','mini2'],images:['full','full2']}
+  const {search,run}=fixture([product('one',media),product('two',media),product('hidden',{...media,published:false})])
+  const selected={seriesId:'s',variantId:'two'}
+  const page=search({})
+  assert.equal(page.items[0].variant.thumb,'mini')
+  assert.doesNotMatch(JSON.stringify(page),/full|mini2/)
+  assert.doesNotMatch(JSON.stringify(run('item',{...selected,summary:true})),/full|mini2/)
+  const {variants}=run('item',selected)
+  assert.equal(variants[0].thumbs,undefined)
+  assert.deepEqual(variants[1].thumbs,media.thumbs)
+  assert.equal(variants[1].images,undefined)
+  assert.deepEqual(run('item',{...selected,photo:1}),{image:'full2',version:1,index:1})
+  assert.throws(()=>run('item',{...selected,variantId:'hidden',photo:0}),{code:'NOT_FOUND'})
+  for (const photo of [-1,2,'1',null]) assert.throws(()=>run('item',{...selected,photo}),{code:'VALIDATION'})
 })

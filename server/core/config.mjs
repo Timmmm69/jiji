@@ -96,6 +96,7 @@ export function project(c) {
   const surface=actor.channel
   const output=structuredClone(config)
   const desk=surface==='desk'
+  if (actor.role==='guest'||c.mode==='local') delete output.fulfillment
   if (c.reduce) output.features.analytics=false
   if (!desk || !c.can('content')) {
     const kind=c.mode==='local'?'regulated':'safe'
@@ -112,6 +113,15 @@ export function project(c) {
     if (desk&&!c.can('desk')) {
       output.categories=[]; output.pages=[]; output.contact=''; output.hours=''
     }
+  }
+  if (output.fulfillment && (!desk||!c.can('settings'))) {
+    const allowed=new Set(output.categories.map(cat=>cat.id))
+    output.fulfillment.methods=output.fulfillment.methods.filter(m=>{
+      if (!m.enabled) return false
+      if (!m.categories.length) return true
+      m.categories=m.categories.filter(id=>allowed.has(id))
+      return m.categories.length>0
+    })
   }
   return output
 }

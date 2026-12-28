@@ -82,3 +82,5 @@
   .dp-line>.d-row>button { flex:auto }
   .dp-line .dp-price { gap:.35rem }
 }
+.dp-image,.dp-crop{display:block;border-radius:var(--radius);object-fit:cover;max-width:100%;height:auto}
+.dp-crop{width:min(100%,26rem);margin:auto;aspect-ratio:1}

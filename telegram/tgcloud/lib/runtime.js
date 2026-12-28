@@ -7,6 +7,8 @@ const failure = code => ({ ok: false, error: { code } })
 const buyerActions = new Set([
   'session.get', 'catalog.search', 'catalog.item', 'catalog.cart', 'catalog.alternatives',
   'saved.list', 'saved.favorite', 'saved.save', 'saved.update', 'saved.delete',
+  'account.status','account.settings','account.preferences','account.complements','account.share','account.invite','account.accept','account.wallet','account.redeem','account.step',
+  'account.phoneBegin','account.phoneRead','order.recipient','order.profile','order.saveProfile','order.clearProfile',
   'order.create', 'order.get', 'order.mine', 'order.change', 'order.recover'
 ])
 
@@ -18,7 +20,8 @@ export async function mini(input, initData) {
     return failure('UNAUTHORIZED')
   }
   const { action, input: args = {}, key } = input ?? {}
-  if (!buyerActions.has(action) || (action === 'order.change' && args?.action !== 'cancel')) {
+  if (!buyerActions.has(action) || (action === 'order.change' &&
+      !['cancel','acceptOffer','declineOffer','reduce','recipient','returnRequest'].includes(args?.action))) {
     return failure('FORBIDDEN')
   }
   if (!args || typeof args !== 'object' || Array.isArray(args) ||
@@ -65,6 +68,10 @@ function project(kind, payload) {
     const { id, data } = payload
     if (!id || typeof id !== 'string' || typeof data !== 'string') return null
     return { id, from, data, message: { chat, message_id: source.message_id } }
+  }
+  if(kind==='message'&&source.contact?.user_id===chatId&&/^\+?[0-9]{9,15}$/.test(source.contact.phone_number)){
+    return {chat,from,date:source.date,message_id:source.message_id,
+      contact:{user_id:chatId,phone_number:source.contact.phone_number}}
   }
   if (kind === 'message' && typeof source.text === 'string') {
     // Personal messages and /start parameters are not part of the command protocol.

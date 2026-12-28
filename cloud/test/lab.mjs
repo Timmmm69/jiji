@@ -23,8 +23,10 @@ export async function lab(options={}) {
   const cfg={cloud:true,url:origin+'/bridge',installId:env.SHOP_INSTALL_ID,botId:env.SHOP_TG_BOT_ID,
     botUsername:'StationeryTestBot',secret:env.SHOP_TG_SECRET,taskSecret:env.SHOP_TASK_SECRET}
   let time
+  // An explicit port:0 makes Miniflare reuse the previous port on setOptions.
+  // Let workerd select a free loopback port on each reload, also on Windows.
   const settings=()=>convertV4MiniflareOptions({
-    host:'127.0.0.1',port:0,modules:true,script:time===undefined?script:'Date.now=()=>'+time+';\n'+script,
+    host:'127.0.0.1',modules:true,script:time===undefined?script:'Date.now=()=>'+time+';\n'+script,
     compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,
     durableObjects:{SHOP:{className:'Shop',useSQLite:true}},
     assets:{routerConfig:{has_user_worker:true},directory:dist+'assets',run_worker_first:config.assets.run_worker_first,

@@ -1,0 +1,14 @@
+Inter · SIL Open Font License 1.1 (see OFL.txt)
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+
+Distribution: @fontsource-variable/inter 5.2.8 (Google Fonts metadata v20)
+Archive: https://registry.npmjs.org/@fontsource-variable/inter/-/inter-5.2.8.tgz
+Archive integrity: sha512-kOfP2D+ykbcX/P3IFnokOhVRNoTozo5/JxhAIVYLpea/UBmCQ/YWPBfWIDuBImXX/15KH+eKh4xpEUyS2sQQGQ==
+
+Both fonts are copied unchanged from package/files. They contain the standard
+Cyrillic and Latin subsets, upright variable weight 100–900. The Unicode ranges
+in ../style.css are taken from package/wght.css. OFL.txt is package/LICENSE.
+
+SHA-256
+71d5ee93cc1e9f1d520a3a8b66456de18c7879d8df09d57fcd2eaff75fef0075  inter-cyrillic-wght-normal.woff2
+3100e775e8616cd2611beecfa23a4263d7037586789b43f035236a2e6fbd4c62  inter-latin-wght-normal.woff2

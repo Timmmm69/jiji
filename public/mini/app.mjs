@@ -62,15 +62,28 @@ export async function start(send, app) {
     if (document.hidden || !document.querySelector('#app dialog[open]')) return
     try { await ui.refresh({ checkIdentity: true }) } catch (error) { stop(error) }
   }
-  async function transport(request) {
+  async function transport(request,signal) {
     if (stopped) return { ok: false, error: { code: 'CHANNEL_CLOSED' } }
-    const result = await send(request)
+    const result = await send(request,signal)
     if (blocked(result?.error?.code)) stop(result.error)
     return result
   }
   try {
     openRoute(window, app)
     ui = await createUI({ surface: 'mini', transport })
+    if (app?.requestContact && app.isVersionAtLeast?.('6.9') !== false) {
+      ui.requestPhone=async()=>{
+        const {requestPhone}=await import('./phone.mjs')
+        return requestPhone(ui,app)
+      }
+    }
+    ui.haptic = kind => {
+      if (!app?.isVersionAtLeast?.('6.1')) return
+      try {
+        if (kind === 'success') app.HapticFeedback?.notificationOccurred?.('success')
+        else app.HapticFeedback?.selectionChanged?.()
+      } catch { /* Feedback is optional. */ }
+    }
     unbind = bindTelegram(window, app, () => ui.config.theme)
     document.addEventListener('visibilitychange', verifyDialog)
     document.title = ui.config.name

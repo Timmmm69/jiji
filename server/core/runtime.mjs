@@ -5,6 +5,7 @@ import { dictionary, liquidPilot, names, project, render, storedConfig } from '.
 import { digest, migrate, transaction } from './db.mjs'
 import { Failure, fail, resolveActor, visible, canDisplay, writeAudit } from './access.mjs'
 import { workAfter } from './time.mjs'
+import { shopKey } from './fulfillment.mjs'
 
 const requiredServices={
   goods:['get','all','channelSafe','ingest'],
@@ -24,14 +25,23 @@ function canonical(x,depth=0) {
   if (!object(x)) return JSON.stringify(x)
   return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+canonical(x[k],depth+1)).join(',')+'}'
 }
+function checkOrderAccess(c,value) {
+  if (value===null || typeof value!=='object') return
+  if (Object.hasOwn(value,'variantId')&&!c.visible(c.s.goods.get(c,value.variantId))) fail('NOT_FOUND')
+  for (const item of Object.values(value)) checkOrderAccess(c,item)
+}
+function privateResultField(key,value) {
+  if (/^(contact|recipient|phone|codeValue|internalNote|claimReason|cancelReason|password|token|csrf|secret|fileBase64)$/i.test(key)) return
+  if (key==='pending' && object(value)) return // proposed recipient
+  return value
+}
 function replay(c,row,signature,action) {
   if (row.signature!==signature || !row.result) fail('KEY_REUSED')
   const result=JSON.parse(row.result)
   if (action.startsWith('settings.')) storedConfig(result.draft??result.published,c.registry)
   if (c.can('buyer')&&c.s.goods?.get) {
-    for (const line of result.order?.lines??[]) {
-      if (!c.visible(c.s.goods.get(c,line.variantId))) fail('NOT_FOUND')
-    }
+    checkOrderAccess(c,result.order)
+    checkOrderAccess(c,result.orders)
   }
   return result
 }
@@ -53,7 +63,7 @@ const session = {access:'public',run(c) {
   return {actor:c.actor,installId:c.installId,mode:c.mode,config:project(c),
     ...(!telegram(c.actor.channel)?{csrf:c.session?.csrf??null}:{})}
 }}
-export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,pilot,cloud,localRegistry},openDatabase,defaultModules) {
+export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,pilot,cloud,localRegistry,fulfillmentKey},openDatabase,defaultModules) {
   const policy=policyFor(mode,pilot,cloud)
   const partial=modules!==undefined
   const local=mode==='local'
@@ -91,6 +101,7 @@ export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,
   let install
   try { install=migrate(db,ordered,mode,now(),ownerPassword,registry,policy) }
   catch(e) { db.close(); throw e }
+  const getFulfillmentKey=shopKey(actions.has('order.profile')?db:null,install.id,fulfillmentKey)
   function context(actor,key,session) {
     actor=resolveActor(db,actor)
     const snapshot=db.prepare('SELECT config FROM core_versions ORDER BY version DESC LIMIT 1').get()
@@ -101,7 +112,7 @@ export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,
       (file===':memory:'||install.version===config.version)&&(!cloud||cloud.termsDigest===digest(snapshot.config)))
     let checked
     const c={
-      db,actor,now:now(),mode,cloud,installId:install.id,key,config,s,id:randomUUID,fail,registry,session,
+      db,actor,now:now(),mode,cloud,installId:install.id,key,fulfillmentKey:getFulfillmentKey,config,s,id:randomUUID,fail,registry,session,
       approved,pilotCurrency:policy.currency,reduce:shop.metrics?.reduce()??false,allowedCategories:approved?[...policy.categories]:[],
       audit:(...args)=>writeAudit(c,...args),
       // Called inside the recovery command's BEGIN IMMEDIATE. A null result
@@ -119,7 +130,7 @@ export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,
       // Each request sees one snapshot. A standalone context has no transaction to cache against.
       channelOpen:()=>db.isTransaction && telegram(actor.channel) ? (checked??=canDisplay(c)) : canDisplay(c),
       visible:p=>visible(c,p)&&(!telegram(actor.channel)||c.channelOpen()),
-      workAfter:(start,hours)=>workAfter(config,start,hours),
+      workAfter:(start,hours,terms=config)=>workAfter(terms,start,hours),
       text:(key,vars,surface=actor.channel,cfg=config)=>{
         if ((telegram(actor.channel)||(actor.role==='system'&&telegram(surface)))&&!c.channelOpen()) return ''
         return render(c,key,vars,surface,cfg)
@@ -177,7 +188,7 @@ export function openShop({file,mode='closed',now=Date.now,ownerPassword,modules,
         const json=JSON.stringify(result)
         if (remember) {
           const stored=sensitive?null:action.startsWith('settings.')?json:
-            JSON.stringify(result,(k,v)=>/^(contact|password|token|csrf|secret|fileBase64)$/i.test(k)?undefined:v)
+            JSON.stringify(result,privateResultField)
           db.prepare('INSERT INTO core_results VALUES(?,?,?,?,?)').run(...scope,signature,stored)
         }
         return JSON.parse(json)

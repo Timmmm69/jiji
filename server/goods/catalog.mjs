@@ -1,10 +1,14 @@
 import * as products from './products.mjs'
 import * as receipts from './receipts.mjs'
 import * as channel from './channel.mjs'
+import { mediaSchema, gallery, changeMedia } from './media.mjs'
 
 export const schema = products.schema
-export const migrations = [receipts.schema,channel.schema,receipts.aliasSchema]
-export const actions = {...products.actions,...receipts.actions,...channel.actions}
+export const migrations = [receipts.schema,channel.schema,receipts.aliasSchema,mediaSchema]
+export const actions = {...products.actions,...receipts.actions,...channel.actions,
+  'goods.gallery':{access:'content',run:gallery},
+  'goods.changeMedia':{access:'content',write:true,run:changeMedia}
+}
 export const services = {
   get:products.get, all:products.all,
   ingest:channel.ingest, source:channel.source,

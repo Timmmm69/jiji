@@ -35,13 +35,13 @@ for (const name of ['owner-hash','transfer-cli']) {
   if (/api\.telegram\.org|SHOP_TG_TOKEN|goods\/demo\.mjs/.test(outputFiles[0].text)) throw Error(name)
   add('cloud/'+name+'.mjs',outputFiles[0].contents)
 }
-for (const name of ['CLOUD','CLOUD-TRANSFER','CLOUD-STORAGE','CLOUD-TELEGRAM','ADMIN','IMPORT','OPERATIONS']) {
+for (const name of ['CLOUD','CLOUD-TRANSFER','CLOUD-STORAGE','CLOUD-TELEGRAM','ADMIN','IMPORT','OPERATIONS','fulfillment']) {
   const path='docs/'+name+'.md'
   const doc=read(path).toString('utf8')
   add(path,name==='ADMIN' ? doc.replaceAll('[OPERATIONS.md](OPERATIONS.md)','[CLOUD.md](CLOUD.md)')
     .replaceAll('[TELEGRAM.md](TELEGRAM.md)','[CLOUD-TELEGRAM.md](CLOUD-TELEGRAM.md)') : doc)
 }
-add('README.md','# Shop 1.4.0\n\nНачните с [инструкции](docs/CLOUD.md). Для Cloudflare предназначена только папка `cloudflare`, для Telegram только `telegram-cloud`. Утилиты `cloud` работают на компьютере оператора. Не загружайте весь архив.\n')
+add('README.md','# Shop 1.4.0\n\nНачните с [инструкции](docs/CLOUD.md). Перед включением доставки или самовывоза проверьте [настройки получения и ключ](docs/fulfillment.md). Для Cloudflare предназначена только папка `cloudflare`, для Telegram только `telegram-cloud`. Утилиты `cloud` работают на компьютере оператора. Не загружайте весь архив.\n')
 for (const name of ['fflate','xmlchars']) add('licenses/'+name+'.txt',read('node_modules/'+name+'/LICENSE'))
 add('licenses/saxes.txt',`saxes · ISC License
 Copyright Louis-Dominique Dubeau and contributors

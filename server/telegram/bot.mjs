@@ -46,12 +46,19 @@ function readUpdate(local, body) {
     return { ...input, command: 'blocked' }
   }
   if (!validUser(entry.from?.id) || entry.from.id !== chat.id || entry.from.is_bot) return null
+  if(type==='message'&&entry.contact){
+    if(entry.contact.user_id!==chat.id||typeof entry.contact.phone_number!=='string'||
+       !/^\+?[0-9]{9,15}$/.test(entry.contact.phone_number)||!Number.isSafeInteger(entry.date))return null
+    return {...input,command:'phone',phone:entry.contact.phone_number,date:entry.date}
+  }
   if (type === 'callback_query') {
     if (typeof entry.id !== 'string' || !entry.id || entry.id.length > 128) return null
     input.callback = entry.id
     const value = entry.data
     if (typeof value !== 'string' || Buffer.byteLength(value) > 64) return null
     if (value.startsWith('allow:')) return { ...input, command: 'allow', challenge: value.slice(6) }
+    const action=/^hunt:([pd]):([a-f0-9-]{36}):(\d{1,10})$/.exec(value)
+    if(action)return {...input,command:'hunt',choice:action[1],searchId:action[2],revision:Number(action[3])}
     return { ...input, command: commands.has(value) ? value : 'stale' }
   }
   const command = typeof entry.text === 'string' && /^\/([a-z]+)(?:@[a-z0-9_]+)?(?:\s|$)/i.exec(entry.text)?.[1]?.toLowerCase()
@@ -75,6 +82,30 @@ function receive(c, input) {
     const result = c.s.goods.ingest(c, post)
     if (!open(c)) c.fail('CHANNEL_CLOSED')
     return { imported: !result.ignored }
+  }
+  if(command==='phone'){
+    c.db.prepare(`UPDATE telegram_phone SET phone=? WHERE user_id=? AND phone IS NULL
+      AND expires>? AND expires-91000<=? AND ?<=?`)
+      .run(input.phone,userId,c.now,input.date*1000,input.date*1000,c.now+5000)
+    return {silent:true}
+  }
+  if(command==='start'){
+    const prior=c.db.prepare('SELECT at FROM telegram_seen WHERE user_id=?').get(userId)
+    c.db.prepare('INSERT OR REPLACE INTO telegram_seen VALUES(?,?)').run(userId,c.now)
+    return {returning:!!prior&&c.now-prior.at>=600000}
+  }
+  if(command==='hunt'){
+    if(!c.config.features.saved||!c.channelOpen())return {stale:true}
+    const current=c.db.prepare(`SELECT p.revision FROM store_prefs p JOIN store_searches s ON s.id=p.search_id
+      WHERE s.id=? AND s.user_id=? AND s.paused=0 AND s.notify=1`).get(input.searchId,userId)
+    if(current?.revision!==input.revision)return {stale:true}
+    if(input.choice==='p'){
+      c.db.prepare('UPDATE store_searches SET paused=1,updated=? WHERE id=?').run(c.now,input.searchId)
+      c.db.prepare('UPDATE store_reasons SET subscribed=0 WHERE search_id=?').run(input.searchId)
+    }
+    c.db.prepare("UPDATE store_prefs SET revision=revision+1,cadence=CASE WHEN ?='d' THEN 'daily' ELSE cadence END WHERE search_id=?")
+      .run(input.choice,input.searchId)
+    return {changed:input.choice==='p'?'paused':'daily'}
   }
   if (withdrawing(input)) {
     stop(c, userId, command === 'blocked')
@@ -127,12 +158,32 @@ function response(c, { command }) {
     case 'help': return answer(t('help'), [[nav('support', '#/help')], [action('contact', 'contact')]])
     case 'search': return answer(t('search'), [[nav('open', '#/catalog')]])
     case 'start': return answer(t('start', { name: c.config.name }))
+    case 'again': return answer('С возвращением! '+t('start',{name:c.config.name}))
+    case 'paused': return answer('Поиск на паузе. Возобновить его можно в разделе «Сохранённое».')
+    case 'daily': return answer('Переключили поиск на ежедневную подборку в 18:00 · '+c.config.timezone)
     case 'stale': return answer(t(command))
     default: return answer(t('unknown'))
   }
 }
 
+const phoneAction=run=>({access:'buyer',write:true,cache:false,run(c,p){
+  if(c.actor.channel!=='mini'||!c.channelOpen())c.fail('FORBIDDEN')
+  c.db.prepare('DELETE FROM telegram_phone WHERE user_id=? AND expires<=?').run(c.actor.id,c.now)
+  return run(c,p)
+}})
 export const botActions = {
+  'account.phoneBegin':phoneAction(c=>{
+    const challenge=c.id()
+    c.db.prepare('INSERT OR REPLACE INTO telegram_phone VALUES(?,?,?,NULL)').run(c.actor.id,challenge,c.now+90000)
+    return {challenge}
+  }),
+  'account.phoneRead':phoneAction((c,{challenge,discard})=>{
+    if(typeof challenge!=='string')c.fail('VALIDATION')
+    const row=c.db.prepare('SELECT phone FROM telegram_phone WHERE user_id=? AND challenge=?').get(c.actor.id,challenge)
+    if(!row)return {closed:true}
+    if(discard||row.phone)c.db.prepare('DELETE FROM telegram_phone WHERE user_id=?').run(c.actor.id)
+    return discard?{closed:true}:{phone:row.phone}
+  }),
   'telegram.receive': { access: 'internal', write: true, cache: false, run: receive },
   'telegram.response': { access: 'buyer', run: response }
 }
@@ -155,9 +206,9 @@ export function update(shop, local, body, available) {
   const result = shop.invoke(job, { action: 'telegram.receive', input, key: randomUUID() })
   if (!result.ok) return result
   if (!check.ok) return check
-  if (result.data.duplicate || input.command === 'blocked')
+  if (result.data.duplicate || result.data.silent || input.command === 'blocked')
     return { ok: true, data: { ...silent, ...result.data } }
-  const command = result.data.stale ? 'stale' : input.command
+  const command = result.data.stale ? 'stale' : result.data.returning?'again':result.data.changed||input.command
   const metadata = {}
   if (!local) {
     const c = shop.context(job)

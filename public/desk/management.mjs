@@ -1,5 +1,6 @@
 import { h, btn, card, stack, row, split, grid, badge, note, field, form, submit, reason, day, title, select, check } from './ui.mjs'
 import { dateKey, shiftDate, startOfDay } from './time.mjs'
+import { digest, health, report } from './insights.mjs'
 
 const rights={content:'content',receive:'receiveRight',price:'price',stock:'stock',publish:'rightsPublish',reports:'reports'}
 function permissions(t,initial) {
@@ -52,7 +53,9 @@ export async function team(ctx) {
 }
 
 export async function audit(ctx) {
-  const {root,t,call,run}=ctx
+  const {t,call,run}=ctx
+  const root=stack(), actor=h('input',{maxlength:120}), entity=h('input',{maxlength:120}),from=h('input',{type:'date'})
+  let search={}
   function describe(k,v) {
     if(typeof v==='boolean')return t(v?'yes':'no')
     if(['total','amount','price','oldPrice','newPrice'].includes(k))return ctx.ui.money(v)
@@ -61,12 +64,18 @@ export async function audit(ctx) {
     if(k==='action')return t('audit.action.'+v)||v
     return String(v)
   }
-  root.append(heading(ctx),note(t('auditHint')))
+  ctx.root.append(heading(ctx),note(t('auditHint')),form(ctx,async()=>{
+    search={actor:actor.value.trim(),entity:entity.value.trim(),from:from.value?startOfDay(from.value,ctx.ui.config.timezone):''}
+    before=undefined
+    root.replaceChildren()
+    await page()
+  },grid(field('Логин или ID сотрудника',actor),field('Номер заказа или ID объекта',entity),field('Начиная с',from)),
+    row(submit('Найти'),btn('Сбросить',ctx.redraw))),root)
   let before
   const more=btn(t('more'),()=>run(page))
   async function page() {
     const limit=30
-    const {items}=await call('audit.list',{limit,before})
+    const {items}=await call('report.history',{limit,before,...search})
     more.remove()
     if(!items.length&&!before)root.append(note(t('noData')))
     for(const item of items) {
@@ -93,6 +102,7 @@ export async function inbox(ctx) {
   }
   root.append(heading(ctx),split(title(t(status.enabled?'enabled':'disabled')),badge(t(status.mode))),
     h('div',{class:'d-delivery-counts'},['retryable','pending','failed','unknown'].map(k=>card(note(label(k)),title(status[k])))))
+  if(ctx.ui.can('settings')&&ctx.ui.mode!=='local')root.append(await health(ctx))
   if(status.cloud) {
     const usage=status.cloud
     const count=k=>usage[k].toLocaleString('ru-RU')+' / '+usage.limits[k].toLocaleString('ru-RU')
@@ -150,7 +160,7 @@ export async function reports(ctx) {
     const dates=period(from.value,to.value,ui.config.timezone)
     if(!dates){output.replaceChildren(note(t('badDates')));return}
     Object.assign(filters,{from:from.value,to:to.value})
-    const data=await call('report.demand',dates)
+    const [data,summary]=await Promise.all([call('report.demand',dates),report(ctx,dates)])
     const results=grid()
     const items=data.items.slice().sort((a,b)=>b.unmet-a.unmet||b.waiting-a.waiting||b.sold-a.sold||a.title.localeCompare(b.title,'ru'))
     const stats=obj=>Object.entries(obj).map(([k,v])=>split(t(k),h('strong',null,k==='amount'?ui.money(v):v)))
@@ -167,7 +177,8 @@ export async function reports(ctx) {
         for(const item of list.slice(cursor,cursor+24)){
           const {variantId,title:name,sold,returned,net,amount,free,waiting,unmet}=item
           results.append(card(title(name),...stats({sold,returned,net,amount,free,waiting,uncovered:unmet}),
-            btn(t('products'),()=>go('products/'+encodeURIComponent(variantId)))))
+            row(btn(t('products'),()=>go('products/'+encodeURIComponent(variantId))),
+              unmet>0&&ui.can('stock')&&btn('Исправить остаток',()=>go('adjust/'+encodeURIComponent(variantId))))))
         }
         cursor+=24
         if(cursor<list.length) results.append(more)
@@ -177,12 +188,16 @@ export async function reports(ctx) {
     const filter=select(['allVariants','needs','withSales'].map(k=>[k,t(k)]),filters.filter,k=>{filters.filter=k;apply()})
     output.replaceChildren(grid(card(title(t('turnover')),...stats(totals(items))),
       card(title(t('reports')),...stats({people:data.people,uncovered:data.unmet}),note(t('asOf')))),
-      card(title(t('zero')),note(t('zeroHint')),data.zero.length?stack(...data.zero.map(x=>split(x.label,badge(x.count)))):note(t('noData'))),
+      summary,card(title(t('zero')),note(t('zeroHint')),data.zero.length?stack(...data.zero.map(x=>split(x.label,badge(x.count)))):note(t('noData'))),
       grid(field(t('filterReport'),filter),field(t('reportSearch'),h('input',{type:'search',value:filters.query||'',
         oninput:e=>{filters.query=e.target.value;apply()}}))),results)
     apply()
   }
-  root.append(h('h1',null,t('reports')),form(ctx,load,grid(field(t('from'),from),field(t('to'),to)),
+  root.append(h('h1',null,t('reports')),form(ctx,load,
+    row(...[1,7,30].map(n=>btn(n===1?'Сегодня':n+' дней',()=>ctx.run(async()=>{
+      from.value=shiftDate(today,1-n);to.value=today;await load()
+    })))),grid(field(t('from'),from),field(t('to'),to)),
     note(t('reportHint')+' · '+ui.config.timezone),submit(t('refresh'))),output)
   await load()
+  if(ui.can('settings'))root.append(await digest(ctx))
 }

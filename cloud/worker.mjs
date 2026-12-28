@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import { durableDatabase } from './db.mjs'
 import { openShop } from '../server/core/runtime.mjs'
 import { digest } from '../server/core/db.mjs'
+import { configuredKey } from '../server/core/fulfillment.mjs'
 import { headers, statuses, dispatch } from '../server/core/api.mjs'
 import { Failure, fail } from '../server/core/access.mjs'
 import { cloudModules } from './modules.mjs'
@@ -73,6 +74,7 @@ async function read(request,path) {
 
 function setup(storage,env) {
   const db=durableDatabase(storage)
+  const key=configuredKey(env)
   const budget=Number(env.SHOP_REQUEST_BUDGET)
   if (!Number.isSafeInteger(budget) || budget<1 || budget>80000 ||
       !/^[\w-]{1,64}$/.test(env.SHOP_INSTANCE)) fail('UNAVAILABLE')
@@ -87,7 +89,7 @@ function setup(storage,env) {
     https:true,telegram:true,categories:cloud.categories
   }
   const ownerPassword={hash:env.SHOP_OWNER_HASH,installId:env.SHOP_INSTALL_ID}
-  const shop=openShop({mode:'pilot',pilot,ownerPassword,cloud},()=>db,cloudModules)
+  const shop=openShop({mode:'pilot',pilot,ownerPassword,cloud,fulfillmentKey:()=>key},()=>db,cloudModules)
   db.transactionSync(()=>db.exec(bridgeSchema+meterSchema+transferSchema))
   const bound=db.prepare('SELECT bot_id FROM telegram_delivery WHERE singleton=1').get().bot_id
   if (bound && bound!==cloud.botId) cloud.tasks=cloud.delivery=false

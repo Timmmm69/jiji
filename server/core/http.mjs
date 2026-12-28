@@ -8,6 +8,7 @@ import { fail, Failure, allowChannel } from './access.mjs'
 
 const root=fileURLToPath(new URL('../../public/',import.meta.url))
 const types={'.html':'text/html','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml'}
+const storeFonts=/^\/store\/fonts\/(?:inter-(?:cyrillic|latin)-wght-normal\.woff2|OFL\.txt|SOURCE\.txt)$/
 const kb=1024
 const job={id:'clock',role:'system',channel:'job'}
 function json(res,body,status=body.ok?200:statuses[body.error?.code]??500) {
@@ -47,12 +48,13 @@ async function asset(shop,path,req,res) {
     ['/mini','/mini/index.html'],['/mini/','/mini/index.html']])
   path=routes.get(path)??path
   if (path.startsWith('/mini/')&&(shop.mode!=='demo'||!shop.context(job).channelOpen())) fail('CHANNEL_CLOSED')
-  if (!/^\/(?:index\.html|admin\.html|(?:store|desk|intake|shared|mini)\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|css|svg|html))$/.test(path)) fail('NOT_FOUND')
+  if (!storeFonts.test(path) && !/^\/(?:index\.html|admin\.html|(?:store|desk|intake|shared|mini)\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|css|svg|html))$/.test(path)) fail('NOT_FOUND')
   try {
     const file=await realpath(resolve(root,'.'+path))
     if (!file.startsWith(resolve(root)+sep)) fail('NOT_FOUND')
     const data=await readFile(file)
-    res.writeHead(200,{'Content-Type':types[extname(path)]+'; charset=utf-8','Content-Length':data.length})
+    const type=path.endsWith('.woff2')?'font/woff2':(types[extname(path)]||'text/plain')+'; charset=utf-8'
+    res.writeHead(200,{'Content-Type':type,'Content-Length':data.length})
     res.end(req.method==='HEAD'?undefined:data)
   } catch { fail('NOT_FOUND') }
 }

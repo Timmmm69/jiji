@@ -1,6 +1,10 @@
-import { h, field, btn, day } from './ui.mjs'
+import { h, field, btn, day, note } from './ui.mjs'
 import { shopInstant } from './time.mjs'
-import { publicationBlocked } from './products.mjs'
+import { publicationBlocked, coverPath } from './products.mjs'
+import { stages, personal, tariff } from '../store/methods.mjs'
+import { dispatchCard, deliveryPrice, orderTasks, taskNames, variantCode } from './dispatch.mjs'
+
+export { orderTasks }
 
 const groups = ['all', 'newGroup', 'agreedGroup', 'doneGroup']
 const stage = {
@@ -13,29 +17,44 @@ function normalized(s) {
 }
 
 function due(order) {
-  return Date.parse(order.status === 'new' ? order.expiresAt : order.agreedAt) || 0
+  const d = order.delivery
+  const deadline = order.status === 'new' ? order.expiresAt :
+    d?.rescheduleUntil || d?.stage === 'ready' && d.holdUntil || order.agreedAt
+  return Math.min(Date.parse(deadline) || Infinity, Date.parse(d?.offer?.until) || Infinity)
 }
 
-export function queueView(orders, query, group) {
+export function queueView(orders, query, group, task = '', includeContacts = false) {
   const words = normalized(query).replace(/^№\s*/, '').split(' ')
   const counts = Object.fromEntries(groups.map(name => [name, 0]))
-  const rows = []
+  const tasks = Object.fromEntries(Object.keys(taskNames).map(name => [name, 0]))
+  const rows = [], priority = new Map()
   for (const order of orders) {
-    const contents = normalized([order.number, ...order.lines.map(line => line.title)].join(' '))
+    const split = order.delivery?.split, lines = split ? [...split.taken, ...split.back] : order.lines
+    const contents = normalized([order.number, includeContacts ? order.contact : '', order.delivery?.tracking,
+      ...lines.flatMap(line => [line.title, line.variantId])].join(' '))
     if (!words.every(word => contents.includes(word))) continue
-    const groupKey = stage[order.status]
+    const work = orderTasks(order)
+    const groupKey = work.includes('returns') ? 'agreedGroup' : stage[order.status]
     counts[groupKey]++
     counts.all++
-    if (group === 'all' || group === groupKey) rows.push(order)
+    for (const name of work) tasks[name]++
+    if (task ? work.includes(task) : group === 'all' || group === groupKey) {
+      rows.push(order)
+      priority.set(order, work.includes('issue') ? 3 :
+        work.includes('returns') && order.status === 'sold' ? 2 : work.includes('review') ? 1 : 0)
+    }
   }
   rows.sort((a, b) => {
+    const first = priority.get(b) - priority.get(a)
+    if (first) return first
     const bucket = groups.indexOf(stage[a.status]) - groups.indexOf(stage[b.status])
-    if (bucket) return bucket
-    if (stage[a.status] === 'doneGroup') return Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    if (bucket && !task) return bucket
+    if (stage[a.status] === 'doneGroup' && stage[b.status] === 'doneGroup')
+      return Date.parse(b.createdAt) - Date.parse(a.createdAt)
     return Number(b.status === 'returning') - Number(a.status === 'returning') ||
       Number(!!b.overdue) - Number(!!a.overdue) || due(a) - due(b)
   })
-  return { rows, counts }
+  return { rows, counts, tasks }
 }
 
 function expired(order) {
@@ -100,14 +119,17 @@ export async function orders(ctx) {
   const common = { ...ctx, label }
   if (!ui.can('orders')) throw Object.assign(new Error(), { code: 'FORBIDDEN' })
   if (!path[1]) {
-    const saved = state.orders ??= { group: 'all', q: '' }
-    const group=ctx.params.get('stage')
-    if (groups.includes(group) && !saved.anchor) Object.assign(saved,{group,q:''})
+    const saved = state.orders ??= { group: 'all', q: '', task: '' }
+    const group = ctx.params.get('stage'), task = ctx.params.get('task'), q = ctx.params.get('q')
+    if (ctx.params.size && saved.anchor?.source !== location.hash) delete saved.anchor
+    if (!saved.anchor && (groups.includes(group) || Object.hasOwn(taskNames, task) || q != null))
+      Object.assign(saved, { group: groups.includes(group) ? group : 'all', q: q || '',
+        task: Object.hasOwn(taskNames, task) ? task : '' })
     return queue(common, saved)
   }
   root.replaceChildren(h('p', { role: 'status' }, label('loading')))
   const { order } = await call('order.get', { id: path[1] })
-  if (active()) card(common, order)
+  if (active()) card({ ...common, art: orderArt(ctx) }, order)
 }
 
 function badge(order, label) {
@@ -118,32 +140,117 @@ function deadline(order, label, timezone) {
   if (order.status === 'returning') return h('strong', null, label('pending'))
   if (!['new', 'agreed', 'transit'].includes(order.status)) return null
   const isNew = order.status === 'new'
-  const warning = expired(order) ? label('checkExpiry') : order.overdue ? label('overdue') : ''
+  const d = order.delivery
+  const hold = d?.stage === 'ready' && d.holdUntil
+  const warning = expired(order) ? label('checkExpiry') : d?.cancelRequest ? 'Запрос на отмену' :
+    d?.offer?.expired ? 'Предложение истекло' : d?.rescheduleUntil ? 'Нужен перенос' :
+      orderTasks(order).includes('late') ? label('overdue') : ''
+  const caption = d?.rescheduleUntil ? 'Перенос до' : hold ? 'Забрать до' :
+    !isNew && d && !personal(d.method) ? 'Передача' : label(isNew ? 'expires' : 'delivery')
   return h('div', { class: 'dq-deadline' },
-    h('span', null, label(isNew ? 'expires' : 'delivery'), ' ', day(isNew ? order.expiresAt : order.agreedAt, timezone)),
+    h('span', null, caption, ' ', day(d?.rescheduleUntil || hold || (isNew ? order.expiresAt : order.agreedAt), timezone)),
+    d?.offer && h('span', null, 'Ответ до ', day(d.offer.until, timezone)),
     warning && h('strong', null, warning))
+}
+
+// Load actual artwork only for visible rows. Keep contacts and address data out of this cache.
+function orderArt({ ui, active, call, onDispose }) {
+  if (typeof IntersectionObserver === 'undefined') return { reset() {}, image() {} }
+  const cache = new Map(), pending = new Map()
+  let running = false
+  function draw(host, item) {
+    if (!item || !host.isConnected) return
+    const src = item.thumb || coverPath(ui.mode, item)
+    const location = item.location || item.shelf || item.attrs?.location || item.attrs?.shelf
+    if (src) host.append(h('img', { src, alt: '', width: 42, height: 42, loading: 'lazy' }))
+    if (location) host.append(h('small', null, location))
+    host.hidden = !src && !location
+  }
+  async function load() {
+    if (running || !active()) return
+    running = true
+    try {
+      while (active() && pending.size) {
+        const ids = [...pending.keys()].slice(0, 50)
+        const { items } = await call('goods.list', { ids })
+        if (!active()) return
+        for (const id of ids) {
+          const item = items.find(p => p.id === id)
+          cache.set(id, item)
+          for (const host of pending.get(id)) draw(host, item)
+          pending.delete(id)
+        }
+      }
+    } catch {
+      // Optional artwork must never interrupt processing an order.
+      pending.clear()
+    } finally { running = false }
+  }
+  const observer = new IntersectionObserver(entries => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue
+      observer.unobserve(target)
+      const id = target.dataset.variant
+      if (cache.has(id)) draw(target, cache.get(id))
+      else {
+        if (!pending.has(id)) pending.set(id, [])
+        pending.get(id).push(target)
+      }
+    }
+    load()
+  }, { rootMargin: '200px' })
+  onDispose(() => observer.disconnect())
+  return {
+    reset: () => observer.disconnect(),
+    image(id) {
+      const host = h('span', { class: 'dq-art', 'data-variant': id })
+      observer.observe(host)
+      return host
+    }
+  }
+}
+
+function summary(order, art) {
+  const d = order.delivery
+  const qty = order.lines.reduce((n, item) => n + item.qty, 0)
+  return h('div', { class: 'dq-summary' },
+    d && h('strong', null, d.method.name, !['created', 'transit', 'sold', 'expired', 'cancelled'].includes(d.stage) && ' · ' + stages[d.stage]),
+    order.lines.slice(0, 2).map(item => h('div', { class: 'dq-item' }, art.image(item.variantId),
+      h('span', null, item.title, ' × ', item.qty, ' ', variantCode(item.variantId)))),
+    order.lines.length > 2 && note('Ещё позиций ' + (order.lines.length - 2) + ' · Всего ' + qty + ' шт.'),
+    (d?.tracking || d?.assignee) && note([d?.tracking && 'Трек ' + d.tracking,
+      d?.assignee && 'В работе · ' + d.assignee].filter(Boolean).join(' · ')))
 }
 
 async function queue(ctx, saved) {
   const { root, label, ui, go, call, onDispose, active, error } = ctx
+  const art = orderArt(ctx)
   let entries = [], loaded = false, lastUpdate = '', pending = false
-  const search = h('input', { type: 'search', value: saved.q, maxlength: 100, placeholder: label('query'),
+  const search = h('input', { type: 'search', value: saved.q, maxlength: 100, autocomplete: 'off',
+    placeholder: label('query') + ', вариант, трек или контакт',
     oninput() {
       saved.q = search.value
-      saved.group = 'all'
       render()
     }
   })
   const filters = groups.map(name => btn('', () => {
     saved.group = name
+    saved.task = ''
     render()
   }))
+  const work = Object.entries(taskNames).map(([key]) => btn('', () => {
+    saved.group = 'all'
+    saved.task = saved.task === key ? '' : key
+    render()
+  }))
+  const taskBar = h('div', { class: 'd-row dq-groups dq-tasks', role: 'group', 'aria-label': 'Задачи' }, work)
   const info = h('span', { class: 'd-muted' }, label('loading'))
   const warning = h('div', { role: 'status' })
   const list = h('div', { class: 'dq-list' })
   const reset = btn(label('clear'), () => {
     search.value = saved.q = ''
     saved.group = 'all'
+    saved.task = ''
     render()
     search.focus()
   }, 'quiet')
@@ -151,33 +258,45 @@ async function queue(ctx, saved) {
     h('div', { class: 'd-split' }, h('h1', null, label('queue')), btn(label('refresh'), () => load())),
     h('div', { class: 'dq-search' }, field(label('search'), search), reset),
     h('div', { class: 'd-row dq-groups', role: 'group', 'aria-label': label('groups') }, filters),
-    h('div', null, info, warning), list))
+    taskBar, h('div', null, info, warning), list))
 
   function render() {
-    const { rows, counts } = queueView(entries, saved.q, saved.group)
+    const { rows, counts, tasks } = queueView(entries, saved.q, saved.group, saved.task, ui.can('orders'))
     reset.hidden = !saved.q
     filters.forEach((button, index) => {
       const key = groups[index]
       button.textContent = label(key) + ' · ' + counts[key]
-      button.setAttribute('aria-pressed', String(key === saved.group))
+      button.setAttribute('aria-pressed', String(!saved.task && key === saved.group))
     })
+    work.forEach((button, index) => {
+      const key = Object.keys(taskNames)[index]
+      button.textContent = taskNames[key] + ' · ' + tasks[key]
+      button.setAttribute('aria-pressed', String(key === saved.task))
+      button.hidden = !tasks[key] && key !== saved.task
+    })
+    taskBar.hidden = work.every(button => button.hidden)
+    art.reset()
     const cards = rows.map(order => {
       const node = h('a', { href: '#/orders/' + encodeURIComponent(order.id), class: 'd-card dq-link',
+        'data-late': orderTasks(order).includes('late'),
         'data-order': order.id, onclick(event) {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
           event.preventDefault()
-          saved.anchor = { id: order.id, top: node.getBoundingClientRect().top }
+          saved.anchor = { id: order.id, top: node.getBoundingClientRect().top, source: location.hash }
           go('orders/' + encodeURIComponent(order.id))
         } },
-        h('div', { class: 'd-split' }, h('strong', null, '№ ', order.number), badge(order, label)),
+        h('div', { class: 'd-split' }, h('strong', null, '№ ', order.number), badge(order, label),
+          orderTasks(order).filter(key => ['review', 'issue', 'returns'].includes(key))
+            .map(key => h('strong', { class: 'dq-warn' }, taskNames[key]))),
         h('span', { class: 'd-muted' }, day(order.createdAt, ctx.ui.config.timezone)),
-        h('div', null, order.lines.map(item => item.title + ' × ' + item.qty).join(' · ')),
-        h('div', { class: 'd-split' }, deadline(order, label, ctx.ui.config.timezone), h('strong', { class: 'd-money' }, ui.money(order.total))))
+        summary(order, art),
+        h('div', { class: 'd-split' }, deadline(order, label, ctx.ui.config.timezone),
+          h('strong', { class: 'd-money' }, deliveryPrice(order, ui.money))))
       return node
     })
     if (!cards.length && loaded) cards.push(h('div', { class:'d-blank', role:'status' },
       h('strong',null,label(saved.q && !counts.all ? 'noResults' : 'empty')),
-      saved.q || saved.group!=='all' ? btn(label('clear'),()=>reset.click()) :
+      saved.q || saved.group!=='all' || saved.task ? btn(label('clear'),()=>reset.click()) :
         ui.can('sell') && btn(ctx.t('startSale'),()=>go('products'),'primary')))
     list.replaceChildren(...cards)
   }
@@ -209,7 +328,9 @@ async function queue(ctx, saved) {
       const changed = !loaded || data.orders.length !== entries.length ||
         data.orders.some((next, index) => {
           const prev = entries[index]
-          return prev.id !== next.id || prev.version !== next.version || prev.overdue !== next.overdue
+          return prev.id !== next.id || prev.version !== next.version || prev.overdue !== next.overdue ||
+            prev.delivery?.offer?.expired !== next.delivery?.offer?.expired ||
+            prev.delivery?.claim?.decision !== next.delivery?.claim?.decision
         })
       const anchor = changed || warning.childElementCount ? remember() : null
       entries = data.orders
@@ -270,19 +391,21 @@ export function pollVisible(load, page, host) {
   }
 }
 
-function receipt({ label, ui }, lines, total) {
+function receipt({ label, ui, art }, lines, total, caption, withPhoto = false) {
   return h('div', { class: 'dq-receipt' },
     lines.map(item => h('div', { class: 'd-split' },
-      h('div', null, h('strong', null, item.title),
-        h('div', { class: 'd-muted' }, ui.money(item.price), ' × ', item.qty, ' ', label('units'))),
+      h('div', { class: 'dq-item' }, withPhoto && art.image(item.variantId),
+        h('div', null, h('strong', null, item.title),
+          withPhoto && h('small', { class: 'd-muted' }, item.variantId),
+          h('div', { class: 'd-muted' }, ui.money(item.price), ' × ', item.qty, ' ', label('units')))),
       h('span', { class: 'd-money' }, ui.money(item.price * item.qty)))),
-    h('div', { class: 'd-split' }, h('strong', null, label('total')), h('strong', { class: 'd-money' }, ui.money(total))))
+    h('div', { class: 'd-split' }, h('strong', null, caption || label('total')), h('strong', { class: 'd-money' }, ui.money(total))))
 }
 
 function contactPanel({ label, notify, run }, contact) {
   const href = contactLink(contact)
   const text = h('div', { class: 'dq-contact', tabindex: 0 }, contact)
-  const copy = btn(label(href ? 'copy' : 'reach'), () => run(async () => {
+  const copy = btn(label('copy'), () => run(async () => {
     try {
       await navigator.clipboard.writeText(contact)
       notify(label('copied'))
@@ -314,6 +437,15 @@ function review(ctx, order, proposal) {
 }
 
 function card(ctx, order, conflict) {
+  ctx.art.reset()
+  if (order.delivery) return dispatchCard(ctx, order, {
+    render: (next, warning) => card(ctx, next, warning),
+    warning: conflict,
+    receipt: (lines, total, caption, photo) => receipt(ctx, lines, total, caption, photo),
+    deadline: deadline(order, ctx.label, ctx.ui.config.timezone),
+    contact: order.contact && contactPanel(ctx, order.contact),
+    amendments: (close, submit, items) => amendments(ctx, order, close, submit, items)
+  })
   const { root, label, call, write, run, notify, go, confirm, active } = ctx
   const actions = orderActions(order)
   const editor = h('section', { class: 'd-stack', hidden: true })
@@ -415,7 +547,7 @@ function card(ctx, order, conflict) {
     h('div', { class: 'd-split' }, heading, badge(order, label)), compare,
     conflict && h('h2', null, label('current')),
     h('div', { class: 'd-grid' },
-      h('section', { class: 'd-card d-stack' }, h('h2', null, label('items')), receipt(ctx, order.lines, order.total)),
+      h('section', { class: 'd-card d-stack' }, h('h2', null, label('items')), receipt(ctx, order.lines, order.total, null, true)),
       h('div', { class: 'd-stack dq-side' },
         h('div', { class: 'd-card d-stack' }, deadline(order, label, ctx.ui.config.timezone),
           h('div', null, label('created'), ' ', day(order.createdAt, ctx.ui.config.timezone)),
@@ -431,6 +563,7 @@ function card(ctx, order, conflict) {
 
 function amendments(ctx, order, close, submit, items) {
   const { label, ui, call, run, active, error, onDispose } = ctx
+  const delivery = order.delivery
   const snapshot = new Map(order.lines.map(l => [l.variantId, l]))
   const actual = line => pricedLine(snapshot.get(line.variantId), line)
   const offer = (product, qty) => ({ variantId: product.id, qty, version: product.version,
@@ -455,6 +588,10 @@ function amendments(ctx, order, close, submit, items) {
     notice.replaceChildren()
     const review = reviewLines(order, lines)
     total.textContent = review.error ? label(review.error) : ui.money(review.total)
+    if (delivery && !review.error) {
+      const fee = tariff(delivery.method, review.total)
+      total.textContent += fee == null ? ' + доставка по согласованию' : ' + доставка ' + ui.money(fee)
+    }
   }
 
   function draw() {
@@ -538,7 +675,7 @@ function amendments(ctx, order, close, submit, items) {
     }, delay)
   }
 
-  const save = btn(label('saveAmend'), () => run(async () => {
+  const save = btn(delivery ? 'Предложить покупателю' : label('saveAmend'), () => run(async () => {
     const review = reviewLines(order, lines)
     if (review.error || review.unchanged) {
       notice.replaceChildren(h('div', { class: 'd-alert' }, label(review.error || 'unchanged')))
@@ -558,8 +695,8 @@ function amendments(ctx, order, close, submit, items) {
       h('div', { class: 'd-stack dq-side' }, list,
         h('div', { class: 'd-split' }, label('after'), total)),
       h('div', { class: 'd-stack dq-side' }, field(label('find'), search), results)),
-    field(label('reason'), reason),
-    h('label', { class: 'd-check' }, consent, label('consent')),
+    field(delivery ? 'Что изменится для покупателя' : label('reason'), reason),
+    h('label', { class: 'd-check' }, consent, delivery ? 'Проверил новый состав и сумму' : label('consent')),
     notice, h('div', { class: 'd-row d-sticky dq-actions' }, save, btn(label('close'), close, 'quiet')))
 }
 

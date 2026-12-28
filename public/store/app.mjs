@@ -5,8 +5,10 @@ import { catalog } from './catalog.mjs'
 import { item } from './item.mjs'
 import { cart, orders, order } from './checkout.mjs'
 import { help, setup, saved } from './account.mjs'
+import { bindLayout, controlsFor } from './interaction.mjs'
 
-const screens = {catalog,item,cart,orders,order,saved,help}
+const screens = {catalog,item,cart,orders,order,saved,help,
+  invite: async s => (await import('./account.mjs')).invite(s)}
 const home = '#/catalog'
 
 export async function start(root, ui) {
@@ -14,7 +16,7 @@ export async function start(root, ui) {
   const storage = basket(scope)
   const lifecycle = new AbortController()
   const listen = (obj,event,fn) => obj?.addEventListener(event,fn,{signal:lifecycle.signal})
-  const draft = {contact:'', catalog:null, tab:'favorites'}
+  const draft = {contact:'', catalog:null, tab:'favorites', scope}
   let current, toastTimer, modal, afterClose, lastHash
   history.scrollRestoration = 'manual'
   const local=ui.mode==='local'
@@ -22,17 +24,13 @@ export async function start(root, ui) {
   root.innerHTML = (local?'':materials())+'<div class="st-wrap"></div><div class="st-footer"></div><div class="st-toast" role="status" hidden></div><dialog aria-labelledby="st-modal-title"></dialog>'
   const area = root.querySelector('.st-wrap'), footer=root.querySelector('.st-footer')
   const toast = root.querySelector('.st-toast'), dialog=root.querySelector('dialog')
-  const resize = new ResizeObserver(()=>root.style.setProperty('--nav-size',footer.offsetHeight+'px'))
-  resize.observe(footer)
-  const viewport = () => {
-    const v = window.visualViewport
-    root.style.setProperty('--vh',(v?.height || innerHeight)+'px')
-    root.style.setProperty('--vt',(v?.offsetTop || 0)+'px')
-    root.classList.toggle('st-typing',!!v && v.height < innerHeight*.78 && v.scale===1)
-  }
-  listen(window.visualViewport,'resize',viewport)
-  listen(window.visualViewport,'scroll',viewport)
-  viewport()
+  const layout = bindLayout(root,footer,listen,lifecycle.signal)
+  listen(root,'input',e=>{
+    if (!e.target.matches('input[type=range],input[type=search],[data-filter-query]')) {
+      e.target.closest('form,dialog')?.setAttribute('data-edited','')
+    }
+    if (current) queueMicrotask(()=>controlsFor(current))
+  })
   const state = () => history.state?.scope===scope ? history.state : {}
   const save = fields => history.replaceState({...state(),...fields,scope},'')
   function remember() {
@@ -82,6 +80,7 @@ export async function start(root, ui) {
     dialog.innerHTML=`<div class="st-modal-head"><h2 id="st-modal-title">${title}</h2>${current.round('close','close')}</div>
       <div class="st-error" role="alert" hidden></div>${html}`
     dialog.showModal()
+    controlsFor(current)
     dialog.scrollTop=0
     dialog.querySelector('[data-focus]')?.focus({preventScroll:true})
   }
@@ -100,7 +99,9 @@ export async function start(root, ui) {
       const {previous,target}=modal
       modal=null
       dialog.close()
+      dialog.removeAttribute('data-edited')
       dialog.replaceChildren()
+      controlsFor(current)
       previous?.focus({preventScroll:true})
       current.onClose?.()
       current.onClose=null
@@ -152,7 +153,7 @@ export async function start(root, ui) {
     if (!['CHANNEL_CLOSED','UNAUTHORIZED','FORBIDDEN'].includes(err.code)) return false
     s.abort.abort()
     if (modal) { modal=null; dialog.close(); dialog.replaceChildren() }
-    draft.contact=''; draft.catalog=null
+    draft.contact=''; draft.catalog=null;draft.preview=null
     toast.hidden=true
     footer.replaceChildren()
     area.innerHTML=`<p class="st-empty" role="alert">${s.errorText(err)}</p>`
@@ -165,17 +166,20 @@ export async function start(root, ui) {
     const abort=new AbortController()
     const s = current = {ui,root,area,dialog,draft,storage,record,abort,...storage.load(),...currentPath(location.hash),
       saved:{favorites:[],searches:[],arrivals:[]},orders:[],actions:{},forms:{},open,close,go,remember,restore,
+      layout, haptic:kind=>ui.haptic?.(kind), blocked:err=>blocked(s,err),
       live:()=>!abort.signal.aborted, isOpen:()=>!!modal,save:fields=>{if(s.live()&&!modal)save(fields)},
       on:(obj,event,fn)=>obj?.addEventListener(event,fn,{signal:abort.signal}),
       one:(sel,node=root)=>node.querySelector(sel)}
     lastHash=location.hash
     Object.assign(s,components(s))
     const {t,x,button}=s
-    s.navUpdate = ()=>{footer.innerHTML=s.nav()}
+    s.navUpdate = ()=>{if (s.live()) footer.innerHTML=s.nav()}
     s.show = (body,extra) => {
       if (!s.live()) return
       area.innerHTML=s.header(extra)+'<div role="alert" class="st-error" hidden></div>'+body
       s.navUpdate()
+      controlsFor(s)
+      layout()
     }
     s.toast = (html,undo) => {
       if (!s.live()) return
@@ -185,7 +189,11 @@ export async function start(root, ui) {
       s.actions.undo=()=>{toast.hidden=true;return undo?.()}
       toastTimer=setTimeout(()=>toast.hidden=true,undo?7000:3300)
     }
-    s.errorText = err => x(ui.t('core.error.'+err.code))||t('unknown')
+    s.errorText = err => {
+      const ref=err.details?.correlationId
+      return '<strong>Не удалось выполнить действие</strong> '+(x(ui.t('core.error.'+err.code))||t('unknown'))+
+        (typeof ref==='string' ? ' · Код обращения '+x(ref) : '')
+    }
     s.error = (message,field) => {
       if (!s.live()) return
       const parent=modal?dialog:area
@@ -234,6 +242,8 @@ export async function start(root, ui) {
       }
       if (result) s.toast(t(result))
       s.lines=lines;s.pending=pending
+      controlsFor(s)
+      if (settledKey && !pending && !lines.length && s.live()) s.haptic('success')
       if (s.live()) s.navUpdate()
       else if (current.live()) syncCart(true)
       return true
@@ -243,13 +253,51 @@ export async function start(root, ui) {
     s.actions.retry=()=>{remember();return route()}
     setup(s)
     if (!ui.config.features.saved && s.page==='saved') return go(home,true)
-    document.title= [s.raw(s.page==='item'?'catalog':s.page==='order'?'orders':s.page),ui.config.name].join(' · ')
-    s.show(`<p role="status">${t('loading')}</p><div class="st-grid st-skeleton" aria-hidden="true">${'<div></div>'.repeat(8)}</div>`)
+    document.title= [s.page==='invite'?'Приглашение':s.raw(s.page==='item'?'catalog':s.page==='order'?'orders':s.page),ui.config.name].join(' · ')
+    s.show(`<p role="status" class="st-loading">${t('loading')}</p><div class="st-grid st-skeleton" aria-hidden="true">${'<div><i></i><i></i></div>'.repeat(4)}</div>`)
     scrollTo(0,0)
     try {
       const deps=[]
-      if (['catalog','item','saved'].includes(s.page) && ui.config.features.saved) deps.push(s.loadSaved())
-      if (['catalog','orders'].includes(s.page)) deps.push(ui.call('order.mine').then(r=>s.orders=r.orders))
+      // Don't hold the shelf hostage to secondary data. Unknown favorite state
+      // disables hearts until confirmed, but never hides a channel revocation.
+      const optional = (read,fail) => read.catch(err=>{
+        if (!s.live() || blocked(s,err)) return
+        fail?.()
+      })
+      if (['catalog','item','saved'].includes(s.page) && ui.config.features.saved) {
+        if (s.page==='saved') deps.push(s.loadSaved())
+        else {
+          s.savedLoading=true
+          const refresh = async () => {
+            await s.loadSaved()
+            if (!s.live()) return
+            s.savedLoading=false
+            s.savedFailed=false
+            for (const el of area.querySelectorAll('.st-heart[aria-busy=true]')) {
+              const on=s.saved.favorites.some(v=>v.id===el.dataset.id)
+              el.disabled=false
+              el.removeAttribute('aria-busy')
+              el.setAttribute('aria-pressed',String(on))
+              el.setAttribute('aria-label',s.raw(on?'unfavorite':'favorite',{title:el.dataset.title}))
+              el.innerHTML=s.heartIcon(on)
+            }
+            s.savedReady?.()
+          }
+          s.actions.retryFavorites=()=>s.once('retryFavorites',refresh)
+          optional(refresh(),()=>{s.savedFailed=true;s.savedReady?.()})
+        }
+      }
+      if (['catalog','orders'].includes(s.page)) {
+        const read=ui.call('order.mine').then(r=>{
+          if (!s.live()) return
+          s.orders=r.orders
+          const box=s.one('.st-orders',area)
+          if (box) box.innerHTML=s.activeOrder()
+          s.navUpdate()
+        })
+        if (s.page==='catalog') optional(read)
+        else deps.push(read)
+      }
       s.ready=Promise.all(deps)
       // Each screen joins its own reads with ready. A failed web recheck can
       // then restore the in-memory list with an explicit stale indicator.
@@ -296,6 +344,18 @@ export async function start(root, ui) {
     },15000)
     lifecycle.signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
   }
+  if (!local) {
+    // The platform signals low quota. Avoid background reads then and never
+    // interrupt edits, keyboard navigation or an outstanding order.
+    const timer=setInterval(()=>{
+      const s=current
+      if (document.hidden || ui.reduce || modal || !s?.live() || !s.rendered || s.pending ||
+        document.activeElement?.matches('input,textarea,select') || !['catalog','item'].includes(s.page)) return
+      const update=s.page==='catalog'?s.checkStock:s.recheck
+      if (update) s.run(()=>s.once('stock',update))
+    },120000)
+    lifecycle.signal.addEventListener('abort',()=>clearInterval(timer),{once:true})
+  }
   listen(document,'visibilitychange',()=>{
     if (document.hidden || modal || !current?.live()) return
     const s=current
@@ -317,5 +377,5 @@ export async function start(root, ui) {
     history.replaceState({...state(),panel:false,scope},'',location.hash.split('?')[0]||home)
   }
   await route()
-  return ()=>{clearTimeout(toastTimer);current.abort.abort();lifecycle.abort();resize.disconnect();root.replaceChildren()}
+  return ()=>{clearTimeout(toastTimer);current.abort.abort();lifecycle.abort();root.replaceChildren()}
 }

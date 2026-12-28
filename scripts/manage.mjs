@@ -1,9 +1,24 @@
 import { DatabaseSync,backup } from 'node:sqlite'
-import { existsSync, openSync, closeSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, openSync, closeSync, readdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join, resolve, dirname } from 'node:path'
 import { token,transaction } from '../server/core/db.mjs'
 import { directory,ensurePrivate,inspectInstall,openInstall } from '../server/core/install.mjs'
+import { configuredKey,openPrivate,privateRows,validFulfillmentKey } from '../server/core/fulfillment.mjs'
+
+const keySuffix='.fulfillment-key'
+const hasTable=(db,name)=>!!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name)
+function verifyPrivate(db,install,source) {
+  const sidecar=install.mode==='demo'&&!env.SHOP_FULFILLMENT_KEY&&existsSync(source+keySuffix)
+  const key=sidecar?readFileSync(source+keySuffix,'utf8').trim():configuredKey(env)
+  const config=JSON.parse(db.prepare('SELECT config FROM core_versions WHERE version=?').get(install.version).config)
+  if ((sidecar||config.fulfillment?.methods.some(m=>m.enabled))&&!validFulfillmentKey(key))
+    throw Error('Для копии нужен исходный ключ получения. Проверьте SHOP_FULFILLMENT_KEY или файл ключа демоверсии.')
+  // Earlier backups may predate both tables. A cleared profile has no payload.
+  if (hasTable(db,'trade_fulfillment')||hasTable(db,'trade_profiles'))
+    for (const row of db.prepare(privateRows).iterate()) openPrivate(key,install.id,row.id,row.private)
+  return sidecar?key:null
+}
 
 function check(db) {
   if (db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||db.prepare('PRAGMA foreign_key_check').get())
@@ -16,7 +31,13 @@ function check(db) {
 }
 function inspect(file) {
   const db=new DatabaseSync(file,{readOnly:true})
-  try { return transaction(db,false,()=>check(db)) } finally { db.close() }
+  try {
+    return transaction(db,false,()=>{
+      const result=check(db)
+      verifyPrivate(db,result,file)
+      return result
+    })
+  } finally { db.close() }
 }
 function revoke(db) {
   db.exec('DELETE FROM core_sessions; DELETE FROM core_recovery; UPDATE core_users SET ticket=NULL,expires=NULL')
@@ -26,7 +47,7 @@ function revoke(db) {
 }
 async function copy(source,target,restore=false) {
   const suffixes=['','-wal','-shm','-journal']
-  if (suffixes.some(s=>existsSync(target+s))) throw Error('Выберите новое имя копии.')
+  if ([...suffixes,keySuffix].some(s=>existsSync(target+s))) throw Error('Выберите новое имя копии.')
   const staged=join(dirname(target),'.shop-'+randomUUID()+'.tmp')
   closeSync(openSync(staged,'wx',0o600))
   try {
@@ -36,18 +57,34 @@ async function copy(source,target,restore=false) {
       await backup(db,staged)
     } finally { db.close() }
     const snapshot=new DatabaseSync(staged)
-    let result
+    let result,demoKey
     try {
       // Finish all changes in one standalone file before exposing its final name.
-      snapshot.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL')
-      if (restore) transaction(snapshot,true,()=>revoke(snapshot))
+      snapshot.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON')
+      transaction(snapshot,true,()=>{
+        if (hasTable(snapshot,'telegram_phone')) snapshot.exec('DELETE FROM telegram_phone')
+        if (restore) revoke(snapshot)
+      })
       result=check(snapshot)
+      demoKey=verifyPrivate(snapshot,result,source)
     } finally { snapshot.close() }
     // Reserve the name exclusively, then replace our own empty file in the same directory.
     closeSync(openSync(target,'wx',0o600))
-    try { renameSync(staged,target) }
-    catch (error) { rmSync(target,{force:true}); throw error }
+    let keyCreated=false
+    try {
+      if (demoKey) {
+        const fd=openSync(target+keySuffix,'wx',0o600)
+        keyCreated=true
+        try { writeFileSync(fd,demoKey) } finally { closeSync(fd) }
+      }
+      renameSync(staged,target)
+    } catch (error) {
+      if (keyCreated) rmSync(target+keySuffix,{force:true})
+      rmSync(target,{force:true})
+      throw error
+    }
     console.log(JSON.stringify(result))
+    if (demoKey) console.log('Скопирован отдельный файл ключа демоверсии: '+target+keySuffix)
   } finally {
     for (const suffix of suffixes) rmSync(staged+suffix,{force:true})
   }

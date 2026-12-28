@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { builtinModules,createShop } from './index.mjs'
 import { inspectStore } from './integrity.mjs'
 import { transaction } from './db.mjs'
+import { configuredKey } from './fulfillment.mjs'
 
 const root=fileURLToPath(new URL('../../',import.meta.url))
 export function directory(mode,env=process.env) {
@@ -40,5 +41,6 @@ export function openInstall(dir,{mode,ownerPassword,env=process.env}={}) {
     if (mode&&mode!==saved) throw Error('Другой режим установки. Выберите отдельный каталог данных.')
     mode=saved
   } else if (!mode||!ownerPassword) throw Error('Для новой установки нужны режим и пароль владельца.')
-  return createShop({file,mode,ownerPassword,pilot:mode==='pilot'?pilot(env):undefined})
+  return createShop({file,mode,ownerPassword,fulfillmentKey:configuredKey(env)??'',
+    pilot:mode==='pilot'?pilot(env):undefined})
 }

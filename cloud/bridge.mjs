@@ -40,6 +40,7 @@ export const bridgeSchema = `
   CREATE INDEX IF NOT EXISTS cloud_sending ON telegram_outbox(state,at);
   CREATE INDEX IF NOT EXISTS cloud_recovery ON core_recovery(expires);
   CREATE INDEX IF NOT EXISTS cloud_challenge ON telegram_consent(until);
+  CREATE INDEX IF NOT EXISTS cloud_phone_expiry ON telegram_phone(expires);
   CREATE INDEX IF NOT EXISTS cloud_invites ON core_users(expires);
   CREATE INDEX IF NOT EXISTS cloud_unknown_series ON goods_series(kind,categoryId)
     WHERE kind!='safe' OR categoryId NOT IN ('paper','tools');
@@ -61,12 +62,14 @@ function sweep(c) {
   let more = false
   for (const [table,field,change] of [
     ['cloud_admin_nonce','expires'], ['telegram_nonce','expires'], ['cloud_steps','expires'], ['core_sessions','expires'],
-    ['core_recovery','expires'], ['telegram_consent','until','challenge=NULL,until=NULL'],
+    ['telegram_phone','expires'], ['core_recovery','expires'], ['telegram_consent','until','challenge=NULL,until=NULL'],
     ['core_users','expires','ticket=NULL,expires=NULL']
   ]) {
     const operation = change ? 'UPDATE '+table+' SET '+change : 'DELETE FROM '+table
+    // A signed nonce is still valid at exactly ts + 60 s.
+    const op = table==='telegram_phone' ? '<=' : '<'
     const result = c.db.prepare(operation+' WHERE rowid IN (SELECT rowid FROM '+table+
-      ' WHERE '+field+'<? ORDER BY '+field+' LIMIT 128)').run(c.now)
+      ' WHERE '+field+op+'? ORDER BY '+field+' LIMIT 128)').run(c.now)
     more ||= result.changes === 128
   }
   c.db.prepare('INSERT OR REPLACE INTO cloud_health VALUES (1,?)').run(c.now)
@@ -83,13 +86,19 @@ function reserveMessage(shop,c) {
   if (!start(c,{id,ticket,permitted:true}).ready) return {more:pending(c)}
   const chatId = Number(row.user_id.slice(3))
   const recipient = shop.context(buyer(chatId))
-  const { text, route } = render(recipient,row)
+  const { text, route, buttons, thumb } = render(recipient,row)
   const label = recipient.text(row.type === 'saved.match' ? 'telegram.saved' : 'telegram.orders')
   if (!text || text.length>4096 || !label) {
     finish(c,{id,ticket,outcome:'failed'})
     return {more:pending(c)}
   }
-  return {id,ticket,chatId,text,label,route,attempt:row.retries+1,validUntil:Math.min(row.expires,c.now+15000),more:pending(c)}
+  const result={id,ticket,chatId,text,label,route,...(buttons?{buttons}:{}),attempt:row.retries+1,validUntil:Math.min(row.expires,c.now+15000),more:pending(c)}
+  if (row.type==='saved.match' && text.length<=1024 && typeof thumb==='string' && thumb.length<=4500 &&
+      thumb.startsWith('data:image/jpeg;base64,/9j/')) {
+    const data={...result,thumb}
+    if (new TextEncoder().encode(JSON.stringify({ok:true,data})).byteLength<=32768) return data
+  }
+  return result
 }
 
 function task(shop,c,body) {

@@ -11,10 +11,12 @@ const root=fileURLToPath(new URL('../',import.meta.url))
 const files={}
 const paths=new Set([
   'package.json','package-lock.json','Start-Shop.cmd','scripts/manage.mjs','server/index.mjs',
-  'docs/OPERATIONS.md','docs/ADMIN.md','docs/IMPORT.md','docs/TELEGRAM.md',
+  'docs/OPERATIONS.md','docs/ADMIN.md','docs/IMPORT.md','docs/TELEGRAM.md','docs/fulfillment.md',
   ...names.flatMap(n=>['server/'+n+'/index.mjs','server/'+n+'/texts.mjs']),'server/desk/texts.mjs',
   'public/index.html','public/admin.html','public/mini/index.html','public/mini/bot.html',
-  'public/store/index.mjs','public/desk/index.mjs','public/intake/index.mjs',
+  'public/store/fonts/inter-cyrillic-wght-normal.woff2','public/store/fonts/inter-latin-wght-normal.woff2',
+  'public/store/fonts/OFL.txt','public/store/fonts/SOURCE.txt',
+  'public/store/index.mjs','public/store/methods.mjs','public/desk/index.mjs','public/intake/index.mjs',
   'node_modules/fflate/package.json','node_modules/fflate/LICENSE','node_modules/fflate/esm/index.mjs',
   'node_modules/saxes/package.json','node_modules/saxes/README.md','node_modules/saxes/saxes.js',
   'node_modules/xmlchars/package.json','node_modules/xmlchars/LICENSE',
