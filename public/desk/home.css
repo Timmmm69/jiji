@@ -1,0 +1,79 @@
+/* Overview */
+.dh-header,.dh-header a,.dh-orders a,.dh-orders span,.dh-rows a,.dh-links a,.dh-stock a,.dh-upcoming a {
+  display:flex; align-items:center; gap:.65rem; flex-wrap:wrap
+}
+.dh-header { margin-bottom:.45rem }
+.dh-header>div { margin-right:auto }
+.dh-header .d-muted { margin-top:.4rem; font-size:.96rem }
+.dh-header .d-muted::first-letter { text-transform:uppercase }
+.dh-header a,.dh-board a,.dh-links a { min-height:44px; font-weight:600; text-decoration:none; color:inherit }
+.dh-header .dh-sale { color:var(--on-accent); background:var(--accent); padding:.65rem 1rem; border-radius:.65rem; justify-content:center; flex-wrap:nowrap }
+.dh-board { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:1.5rem }
+.dh-column { display:flex; flex-direction:column; gap:1rem }
+.dh-orders { display:grid; grid-template-columns:minmax(0,1fr); background:var(--accent); color:var(--on-accent); position:relative; isolation:isolate; overflow:hidden;
+  border-radius:calc(var(--radius) + 4px); padding:1.2rem 1.55rem .7rem; gap:.4rem }
+.dh-orders>a { justify-content:space-between; flex-wrap:nowrap; font-size:1.12rem }
+.dh-orders>a>span { flex-wrap:nowrap }
+.dh-orders>.d-icon { position:absolute; width:12rem; height:12rem; right:5%; top:2.4rem; opacity:.095; stroke-width:.9; transform:rotate(14deg); z-index:-1 }
+.dh-orders>strong { font:500 clamp(4rem,6.2vw,5.9rem)/1 var(--serif); letter-spacing:-.05em; padding-bottom:1rem }
+.dh-stages { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.4fr); border-top:1px solid color-mix(in srgb,currentColor 30%,transparent); padding-top:.4rem }
+.dh-stages a { font-weight:500; flex-wrap:nowrap; font-size:.95rem; gap:.7rem }
+.dh-stages strong { font-size:1.35rem }
+.dh-orders a:focus-visible { outline-color:currentColor }
+.dh-orders a:hover span { text-decoration:underline; text-underline-offset:.25rem }
+.dh-rows,.dh-stock,.dh-links>div,.dh-upcoming { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:0 1.2rem }
+.dh-rows { flex:1; display:grid; align-content:start }
+.dh-rows h2 { margin:1.3rem 0 .65rem }
+.dh-rows a,.dh-links a,.dh-stock a,.dh-upcoming a { min-height:3.8rem; padding-block:.65rem; font-size:.98rem; flex-wrap:nowrap }
+.dh-rows a+a,.dh-stock a+a,.dh-upcoming a+a { border-top:1px solid var(--line) }
+.dh-rows a>span,.dh-links a>span,.dh-stock a>span,.dh-upcoming a>span { flex:1 }
+.dh-rows .d-icon,.dh-links .d-icon,.dh-stock .d-icon { color:var(--ink-link) }
+.dh-rows strong,.dh-stock strong { font-size:1.13rem }
+.dh-attention { background:var(--accent); color:var(--on-accent); border-radius:.45rem; padding:.06rem .5rem }
+.dh-upcoming { flex:1; display:grid; align-content:center }
+.dh-upcoming:has(>.d-muted) { border:1px dashed var(--line); background:transparent; min-height:4.5rem; display:flex; align-items:center; justify-content:center; gap:.55rem }
+.dh-upcoming>.d-icon { color:var(--ink-link) }
+.dh-upcoming a { flex-wrap:wrap; min-height:3rem }
+.dh-upcoming a>span,.dh-upcoming time { font-size:.9rem; color:var(--muted); font-weight:500 }
+.dh-links { margin-top:.5rem }
+.dh-links>div { display:grid; grid-template-columns:1fr 1fr 1.3fr; margin-top:1rem; padding:.5rem 0 }
+.dh-links a { padding-inline:1.25rem }
+.dh-links a+a { border-left:1px solid var(--line) }
+:is(.dh-rows,.dh-links,.dh-stock,.dh-upcoming) a:hover span { text-decoration:underline; text-underline-offset:.2rem }
+:is(.dh-rows,.dh-links,.dh-stock,.dh-upcoming) a>.d-icon:last-child { width:1rem; color:var(--muted) }
+@container (width < 45rem) {
+  .dh-board,.dh-links>div { grid-template-columns:minmax(0,1fr) }
+  .dh-board,.dh-column { gap:.8rem }
+  .dh-links a+a { border-left:0; border-top:1px solid var(--line) }
+  .dh-links>div,.dh-rows,.dh-stock,.dh-upcoming { padding:0 .95rem }
+  .dh-links a { padding-inline:0 }
+  .dh-orders { padding:.7rem 1.1rem .55rem }
+  .dh-orders>strong { font-size:3.8rem; padding-bottom:.3rem }
+  .dh-orders>.d-icon { width:9rem; height:9rem; top:1.4rem }
+  .dh-rows a,.dh-stock a,.dh-links a { min-height:3.3rem }
+  .dh-upcoming:has(>.d-muted) { min-height:3.3rem }
+}
+@container (width < 32rem) {
+  .dh-header { gap:.4rem; margin-bottom:0 }
+  .dh-upcoming a>time { font-size:.84rem }
+  .dh-header .dh-sale { width:100%; margin-top:.45rem }
+  .dh-header button.quiet { padding:.3rem; font-size:.875rem }
+  .dh-header .d-muted { font-size:.84rem }
+  .dh-stages a { font-size:.85rem; flex-wrap:wrap; gap:.35rem }
+  .dh-rows h2 { margin:.9rem 0 .35rem }
+  .dh-orders>a { font-size:1rem }
+  .dh-rows a,.dh-links a,.dh-stock a { font-size:.94rem; gap:.45rem }
+}
+
+@container (width >= 32rem) {
+  .dh-upcoming a { display:grid; grid-template-columns:auto minmax(0,1fr) minmax(0,1.9fr) auto }
+  .dh-upcoming a>.d-icon { grid-column:4 }
+  .dh-upcoming time { text-align:right; text-wrap:balance }
+  .dh-upcoming a:not(:has(time))>span { grid-column:2/4 }
+}
+@container (width < 18rem) {
+  .dh-orders>.d-icon { display:none }
+  .dh-orders,.dh-rows,.dh-stock,.dh-links>div,.dh-upcoming { padding-inline:.55rem }
+  .dh-header .dh-sale { padding-inline:.55rem }
+  .dh-orders>a>span { flex-wrap:wrap }
+}

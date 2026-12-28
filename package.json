@@ -1,0 +1,26 @@
+{
+  "name": "shop",
+  "private": true,
+  "version": "1.4.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
+  "scripts": {
+    "init": "node scripts/manage.mjs init",
+    "demo": "node scripts/manage.mjs demo",
+    "local": "node scripts/local.mjs",
+    "start": "node server/index.mjs",
+    "test": "node --test \"tests/**/*.test.mjs\"",
+    "build": "node scripts/build.mjs && node telegram/build.mjs",
+    "backup": "node scripts/manage.mjs backup",
+    "restore": "node scripts/manage.mjs restore",
+    "check": "node scripts/manage.mjs check",
+    "build:cloud": "node telegram/build.mjs && node cloud/release.mjs",
+    "test:cloud": "npm run build:cloud && node --test \"tests/cloud-*.test.mjs\" \"cloud/test/*.test.mjs\""
+  },
+  "dependencies": {
+    "fflate": "0.8.2",
+    "saxes": "6.0.0"
+  }
+}

@@ -1,0 +1,28 @@
+html[data-surface=mini] body {
+  min-height: var(--mini-height, 100dvh);
+  padding-inline: var(--safe-left, env(safe-area-inset-left, 0px)) var(--safe-right, env(safe-area-inset-right, 0px));
+}
+.shop-start {
+  padding-block: calc(var(--safe-top) + min(22dvh, 10rem)) calc(var(--safe-bottom) + 1.5rem);
+  text-wrap: balance;
+}
+.shop-start h1 {
+  margin: 0;
+  font: 600 clamp(1.75rem, 6vw, 2.25rem)/1.15 Georgia, serif;
+  letter-spacing: -.025em;
+}
+.shop-start p { margin: .85rem 0 1.4rem; color: var(--muted); line-height: 1.55 }
+.shop-start .loading { color: var(--muted); font-size: .95rem }
+.shop-start .loading::before {
+  content: "";
+  display: block;
+  width: 7rem;
+  height: .25rem;
+  margin: 0 auto 1rem;
+  background: linear-gradient(90deg, var(--line) 25%, var(--ink-link) 50%, var(--line) 75%) 0 0 / 300% 100%;
+  border-radius: 1rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shop-start .loading::before { animation: mini-load 1.5s ease-in-out infinite alternate }
+}
+@keyframes mini-load { to { background-position: 100% 0 } }

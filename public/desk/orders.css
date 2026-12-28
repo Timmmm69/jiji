@@ -1,0 +1,54 @@
+.dq-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: .5rem;
+}
+.dq-search > label { flex: 1 1 14rem; min-width: 0 }
+.dq-groups button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent) }
+.dq-list {
+  display: grid;
+  gap: .85rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: stretch;
+  overflow-anchor: none;
+}
+.dq-list .dq-link {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  min-width: 0;
+  color: var(--text);
+  text-decoration: none;
+}
+.dq-link > .d-split:first-child > strong { font-size: 1.12em; font-variant-numeric: tabular-nums }
+.dq-link > .d-split:last-child { margin-block-start: auto; padding-block-start: .75rem; border-top: 1px solid var(--line) }
+.dq-link:hover, .dq-link:focus-visible { border-color: var(--accent) }
+.dq-deadline { display: grid; gap: .25rem; font-weight: 550 }
+.dq-deadline strong { border-inline-start: .2rem solid currentColor; padding-inline-start: .45rem }
+.dq-side { align-content: start }
+.dq-contact { user-select: all; white-space: pre-wrap }
+.dq-reach { display: inline-flex; align-items: center; min-height: 44px; font-weight: 650 }
+.dq-quantity { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .5rem }
+.dq-quantity label { max-width: min(8rem,100%) }
+.dq-results, .dq-receipt { min-width: 0 }
+.dq-results > *, .dq-receipt > * { padding-block: .65rem }
+.dq-results > * + *, .dq-receipt > * + * { border-top: 1px solid var(--line) }
+.dq-results > progress { max-width: 100% }
+.dq-results > .d-split > div, .dq-receipt > .d-split > div { min-width: 0; flex: 1 1 11rem }
+.dq-actions > button { flex: 1 1 auto }
+
+/* Let short viewports and enlarged text scroll past all controls. */
+@media (max-height: 40rem), (max-width: 21rem) {
+  .dq-actions.d-sticky { position: static; box-shadow: none; padding: 0; border: 0; background: transparent }
+}
+
+@container (width >= 45rem) {
+  .dq-list { grid-template-columns:minmax(0,1fr); gap:.55rem }
+  .dq-list .dq-link { display:grid; align-items:center; gap:.45rem 1.3rem; grid-template-columns:minmax(10rem,1fr) minmax(0,1.4fr) minmax(10rem,1fr); padding:1.1rem 1.25rem }
+  .dq-link>.d-split:first-child { justify-content:start }
+  .dq-link>.d-muted { grid-row:2; grid-column:1 }
+  .dq-link>div:nth-child(3) { grid-row:1/3; grid-column:2 }
+  .dq-link>.d-split:last-child { grid-column:3; grid-row:1/3; border-top:0; padding:0; margin:0; display:grid; justify-items:end; text-align:right; justify-content:end; gap:.25rem }
+  .dq-link .dq-deadline { font-size:.87rem; color:var(--muted) }
+}

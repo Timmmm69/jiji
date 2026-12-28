@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru" data-surface="mini">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="referrer" content="no-referrer">
+  <title>Эмулятор бота</title>
+  <link rel="stylesheet" href="/shared/base.css">
+  <link rel="stylesheet" href="/mini/style.css">
+  <link rel="stylesheet" href="/mini/bot.css">
+  <script type="module" src="/mini/bot.mjs"></script>
+</head>
+<body>
+  <div class="shop-start">
+    <div role="status" class="loading">Загрузка…</div>
+    <noscript>Для работы включите JavaScript в браузере.</noscript>
+  </div>
+  <main class="chat" hidden>
+    <header>
+      <div class="mark" aria-hidden="true"></div>
+      <div class="identity">
+        <h1></h1>
+        <p data-label="Info"></p>
+      </div>
+      <button type="button" id="refresh" data-label="Refresh"></button>
+    </header>
+    <nav id="commands">
+      <h2 data-label="Commands"></h2>
+      <div id="list"></div>
+    </nav>
+    <section role="log" aria-live="polite" tabindex="0"></section>
+    <footer>
+      <span class="status" role="status"></span>
+      <div class="tools">
+        <button id="menu" type="button" aria-controls="commands" aria-expanded="false" data-label="Commands"></button>
+        <button id="repeat" type="button" data-label="Repeat" disabled></button>
+      </div>
+      <form autocomplete="off">
+        <input name="message" maxlength="4096" required autocapitalize="none" spellcheck="false" enterkeyhint="send">
+        <button type="submit" data-label="Send" disabled></button>
+      </form>
+    </footer>
+  </main>
+</body>
+</html>

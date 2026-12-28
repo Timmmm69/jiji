@@ -1,0 +1,19 @@
+{
+  "schedules": {
+    "shop-minute": { "task": "shop", "cron": "* * * * *", "input": { "v": 1 }, "enabled": false }
+  },
+  "static": {
+    "source": "public",
+    "headers": [
+      {
+        "path": "/*",
+        "set": {
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; script-src 'self' https://telegram.org/js/; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+          "X-Content-Type-Options": "nosniff"
+        }
+      }
+    ]
+  }
+}

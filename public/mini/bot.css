@@ -1,0 +1,164 @@
+.chat {
+  --wash: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  --edge: color-mix(in srgb, var(--text) 52%, var(--bg));
+  display: grid;
+  grid-template: "header header" auto "menu log" minmax(0, 1fr) "menu composer" auto / 19rem minmax(0, 1fr);
+  width: min(100%, 68rem);
+  height: 100vh;
+  height: 100dvh;
+  margin: auto;
+  background: var(--surface);
+  border-inline: 1px solid var(--line);
+}
+.chat :where(h1,h2,p) { margin: 0 }
+.chat :where(nav,header,footer,section,.identity,button,a) { min-width: 0 }
+.chat button, .chat a {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: .45rem;
+  min-height: 44px;
+  padding: .55rem .8rem;
+  background: transparent;
+  color: var(--ink-link);
+  text-decoration: none;
+  border: 1px solid transparent;
+  border-radius: .7rem;
+  font-weight: 600;
+}
+.chat svg { display: block; flex: none; width: 1.2rem; height: 1.2rem }
+.chat :where(a,button):active { transform: scale(.98) }
+.chat :is(:disabled,[aria-disabled=true]) { opacity: .6; cursor: not-allowed }
+.chat header {
+  grid-area: header;
+  display: flex;
+  gap: .8rem;
+  align-items: center;
+  padding: calc(.9rem + var(--safe-top)) 1.4rem .9rem;
+  border-bottom: 1px solid var(--line);
+}
+.chat .mark svg { width: 2.45rem; height: 2.45rem; color: var(--ink-link) }
+.chat h1 { font: bold 1.75rem/1.1 Georgia, serif; color: var(--ink-link) }
+.chat .identity { max-height: 18dvh; overflow: auto }
+.chat header p, .chat h2, .chat .tools { font-size: .875rem; color: var(--muted) }
+.chat #refresh { margin-left: auto; flex: none; max-width: 43%; border-color: var(--line) }
+.chat nav { grid-area: menu; overflow: auto; border-right: 1px solid var(--line); padding: 1rem .75rem }
+.chat h2 { padding: .4rem .85rem; margin-bottom: .4rem }
+.chat #list button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: .65rem;
+  min-height: 48px;
+  font-size: .94rem;
+  text-align: left;
+  color: var(--text);
+  font-weight: 500;
+}
+.chat #list button:nth-child(5), .chat #list button:nth-last-child(2) {
+  margin-top: .45rem;
+}
+.chat #list svg { color: var(--ink-link) }
+.chat code { color: var(--muted); font-size: .82rem; margin-left: auto; flex: none }
+.chat section {
+  grid-area: log;
+  overflow: auto;
+  position: relative;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  padding: 1.4rem;
+}
+.chat section:focus-visible { outline-offset: -3px }
+.chat section > div {
+  width: fit-content;
+  max-width: min(90%, 34rem);
+  margin-bottom: .9rem;
+  padding: .8rem 1rem;
+  border-radius: var(--radius);
+  white-space: pre-wrap;
+}
+.chat .outgoing {
+  margin-left: auto;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-bottom-right-radius: .2rem;
+  font-weight: 600;
+}
+.chat section > div:last-child { margin-bottom: 0 }
+.chat .incoming { background: var(--surface); border: 1px solid var(--line); border-bottom-left-radius: .2rem }
+.chat .incoming p { line-height: 1.55 }
+.chat .incoming:has(.actions) p { margin: .25rem 0 .9rem }
+.chat .actions { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .45rem }
+.chat .actions :where(a,button) {
+  flex: 1 0 auto;
+  max-width: 100%;
+  text-align: center;
+  background: var(--wash);
+  font-size: .94rem;
+}
+.chat .actions a svg { width: 1rem; height: 1rem }
+.chat .actions:first-of-type a:only-child, .chat form button {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.chat footer { grid-area: composer; border-top: 1px solid var(--line); padding: .3rem 1.4rem calc(1.1rem + var(--safe-bottom)) }
+.chat .tools, .chat form { display: flex; gap: .55rem; align-items: center }
+.chat .tools { justify-content: end }
+.chat .tools button { padding: .35rem .3rem; color: var(--muted) }
+.chat .tools #menu { display: none; color: var(--ink-link) }
+.chat .status { display: block; font-size: .9rem; color: var(--muted); max-height: 16dvh; overflow: auto }
+.chat .status:not(:empty) { padding: .65rem .8rem; margin-top: .4rem; background: var(--wash); color: var(--text); border-radius: .7rem }
+.chat .status.failure { border-inline-start: .25rem solid var(--ink-link) }
+.chat input {
+  width: 100%;
+  min-width: 0;
+  border-radius: .7rem;
+  padding: .65rem .85rem;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+}
+.chat input::placeholder { color: var(--muted); opacity: 1 }
+.chat form button { flex: none; max-width: 45%; min-height: 46px; padding-inline: 1.2rem }
+@media (hover:hover) {
+  .chat :is(a,button):not(:disabled,[aria-disabled=true]):hover { border-color: currentColor; text-decoration: underline }
+  .chat #list button:hover { background: var(--wash) }
+}
+@media (max-width: 767px) {
+  .chat { grid-template: "header" auto "log" minmax(0,1fr) "composer" auto / minmax(0,1fr); border: 0 }
+  .chat header { gap: .55rem; padding: calc(.65rem + var(--safe-top)) .85rem .65rem }
+  .chat header p, .chat .tools { font-size: .82rem }
+  .chat h1 { font-size: 1.45rem }
+  .chat .mark svg { width: 2rem; height: 2rem }
+  .chat #refresh { padding-inline: .55rem; font-size: .88rem }
+  .chat .tools { justify-content: space-between }
+  .chat .tools #menu { display: inline-flex; flex-shrink: 0; max-width: 50% }
+  .chat #menu[aria-expanded=true] { background: var(--wash) }
+  .chat nav { display: none; grid-area: log; border: 0; padding: .5rem .75rem; overscroll-behavior: contain }
+  .chat.choosing nav { display: block }
+  .chat.choosing section { visibility: hidden }
+  .chat section { padding: 1rem .8rem }
+  .chat section > div { padding: .7rem .85rem; max-width: 96% }
+  .chat .actions :where(a,button) { padding-inline: .45rem }
+  .chat footer { padding: 0 .75rem calc(.7rem + var(--safe-bottom)) }
+  .chat form button { padding-inline: .75rem }
+}
+@media (max-width: 355px) {
+  .chat #refresh svg { display: none }
+  .chat header { gap: .4rem; padding-inline: .7rem }
+  .chat header p { font-size: .78rem }
+}
+@media (max-width: 767px) and (max-height: 630px) {
+  .chat nav { padding: .4rem .65rem }
+  .chat h2 { display: none }
+  .chat #list button { min-height: 44px; padding-block: .35rem }
+  .chat #list button:nth-child(5), .chat #list button:nth-last-child(2) { margin-top: .25rem }
+}
+@media (max-height: 490px) {
+  .chat header { padding-block: calc(.2rem + var(--safe-top)) .2rem }
+  .chat footer { padding-block: 0 var(--safe-bottom) }
+  .chat .identity p { display: none }
+}
+@media (max-height: 310px) {
+  .chat header { display: none }
+  .chat .status:not(:empty) { margin: 0; padding-block: .2rem }
+}
