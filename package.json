@@ -7,6 +7,10 @@
     "node": ">=24.0.0 <25"
   },
   "scripts": {
+    "oblako": "node oblako/build.mjs",
+    "oblako:test": "node oblako/build.mjs --test && node oblako/check.mjs local",
+    "oblako:check": "node oblako/check.mjs desk",
+    "oblako:telegram": "pwsh -NoProfile -File oblako/Telegram.ps1",
     "init": "node scripts/manage.mjs init",
     "demo": "node scripts/manage.mjs demo",
     "local": "node scripts/local.mjs",

@@ -17,3 +17,14 @@ dist/
 *.zip
 owner.txt
 *.fulfillment-key
+
+# Dedicated Telegram deployment. Only the source files belong in Git.
+**/.tgcloud/
+/oblako/assets/
+/oblako/bundle*.mjs
+*.dpapi
+mg-cloud.json
+desk-secrets.json
+desk-device.txt
+env.json
+*.pid

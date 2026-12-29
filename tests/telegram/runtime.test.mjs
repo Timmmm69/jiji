@@ -165,10 +165,20 @@ test('Mini App → SDK → /bridge → SQLite. Доверенный покупа
   assert.equal(new Set(f.calls.map(x => x.nonce)).size, f.calls.length)
 })
 
+test('Telegram Serverless принимает время входа в секундах как строку цифр', async () => {
+  const f = fixture()
+  const { initData } = ctx()
+  await shopEndpoint(session, { initData: { ...initData, auth_date: String(initData.auth_date) } })
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].userId, user.id)
+})
+
 test('Неверные контексты, чужие роли и команды отсекаются до вызова ядра', async () => {
   const f = fixture()
   const now = ctx().initData.auth_date
   for (const initData of [null, { user }, { user, auth_date: now - 3602 }, { user, auth_date: now + 120 },
+    { user, auth_date: String(now - 3602) }, { user, auth_date: String(now + 120) },
+    { user, auth_date: String(now) + 'x' }, { user, auth_date: [now] },
     { user: { id: '1' }, auth_date: now }, { user: { id: 1, is_bot: true }, auth_date: now }]) {
     assert.equal((await shopEndpoint(session, { initData })).error.code, 'UNAUTHORIZED')
   }

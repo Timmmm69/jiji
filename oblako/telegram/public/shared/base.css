@@ -1,0 +1,74 @@
+:root {
+  --bg: #f9f7f2;
+  --text: #202821;
+  --accent: #235844;
+  --ink-link: var(--accent);
+  --on-accent: #ffffff;
+  --surface: #fff;
+  --muted: #555f57;
+  --line: #d5d8d1;
+  --radius: 14px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  font: 100%/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  accent-color: var(--accent);
+  -webkit-text-size-adjust: 100%;
+}
+
+@supports (color: color-mix(in srgb, black, white)) {
+  :root {
+    --line: color-mix(in srgb, var(--text) 17%, var(--bg));
+    --surface: color-mix(in srgb, var(--bg) 40%, var(--paper, white));
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box }
+body { margin: 0; overflow-wrap: anywhere }
+:where(button, input, select, textarea) { font: inherit; color: inherit }
+:where(button, [role="button"]) { min-height: 44px; min-width: 44px; cursor: pointer }
+:where(input:not([type="radio"], [type="checkbox"]), select, textarea) { min-height: 44px }
+:where(a) { color: var(--ink-link); text-underline-offset: .15em }
+:where(button, input, select, textarea):disabled { cursor: not-allowed }
+:focus-visible { outline: 3px solid var(--ink-link); outline-offset: 3px }
+:where(h1, h2)[tabindex="-1"]:focus { outline: none }
+:where([hidden]) { display: none !important }
+
+#shop-demo {
+  padding: .16rem 1rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  text-align: center;
+  font-size: .75rem;
+  font-weight: 650;
+  letter-spacing: .06em;
+}
+
+.shop-start {
+  margin: auto;
+  max-width: 32rem;
+  padding: calc(var(--safe-top) + 18vh) 1.25rem var(--safe-bottom);
+  text-align: center;
+}
+
+.shop-start button {
+  border: 0;
+  border-radius: var(--radius);
+  padding: .7rem 1.35rem;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.shop-start button:hover { text-decoration: underline }
+.shop-start button:active { opacity: .85 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

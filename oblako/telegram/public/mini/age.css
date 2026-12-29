@@ -1,0 +1,11 @@
+.age{display:grid;align-items:center;min-height:100dvh;background:#111418;color:#f5f6f3;padding:calc(2rem + env(safe-area-inset-top)) 1.5rem calc(1rem + env(safe-area-inset-bottom));box-sizing:border-box;font-family:Inter,system-ui,sans-serif}
+.age-card{max-width:25rem;width:100%;margin:auto;text-align:center}
+.age img{border-radius:27%;display:block;margin:0 auto 2.5rem}
+.age-tag{font-weight:800;color:#baff41;font-size:1rem}
+.age h1{font:750 clamp(1.7rem,6vw,2.1rem)/1.15 Inter,system-ui,sans-serif;letter-spacing:-.04em;margin:.7rem 0 1rem}
+.age p{font-size:1rem;line-height:1.5;color:#c2c6c8;margin:0 auto 2rem;max-width:22rem}
+.age button{font:650 1rem/1.25 Inter,system-ui,sans-serif;cursor:pointer;min-height:3.5rem;width:100%;margin:.3rem 0;border-radius:1rem;border:0;color:#fff;background:transparent}
+.age #adult{background:#baff41;color:#0b1102}
+.age button:disabled{opacity:.62}
+.st-wordmark .st-logo{border-radius:25%;width:2.7rem;height:2.7rem;object-fit:cover}
+.st-wordmark{letter-spacing:-.03em}

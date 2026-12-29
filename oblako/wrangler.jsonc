@@ -1,0 +1,54 @@
+{
+  "name": "oblako-shop-mg",
+  "main": "./bundle.mjs",
+  "no_bundle": true,
+  "workers_dev": true,
+  "preview_urls": false,
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "observability": {
+    "enabled": false
+  },
+  "assets": {
+    "directory": "./assets",
+    "html_handling": "drop-trailing-slash",
+    "run_worker_first": [
+      "/admin/api",
+      "/staff/api",
+      "/staff/open",
+      "/bridge",
+      "/api",
+      "/maintenance"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SHOP",
+        "class_name": "OblakoShop"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "OblakoShop"
+      ]
+    }
+  ],
+  "vars": {
+    "SHOP_ORIGIN": "https://oblako-shop-mg.moydodyrka-narhoz.workers.dev",
+    "SHOP_TG_BOT_ID": "9258878039",
+    "SHOP_INSTALL_ID": "f8d85322-b149-4850-99f6-4bda1c9180ad",
+    "SHOP_INSTANCE": "mg-d0bf0af7b73c20f0",
+    "SHOP_TG_CATEGORIES": "liquid",
+    "SHOP_TG_BRIDGE": "1",
+    "SHOP_TASKS": "1",
+    "SHOP_TERMS_VERSION": "2",
+    "SHOP_TERMS_DIGEST": "285ab0b203b282f543b0522a7f799d06fb1d6380ce0f25aed6b1ab917aca39d8",
+    "SHOP_REQUEST_BUDGET": "10000"
+  }
+}

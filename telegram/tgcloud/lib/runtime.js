@@ -14,7 +14,8 @@ const buyerActions = new Set([
 
 export async function mini(input, initData) {
   const userId = initData?.user?.id
-  const auth = initData?.auth_date
+  const raw = initData?.auth_date
+  const auth = typeof raw === 'string' && /^[1-9][0-9]{9}$/.test(raw) ? Number(raw) : raw
   const now = Math.floor(Date.now() / 1000)
   if (!positive(userId) || userId >= 2 ** 52 || initData.user.is_bot || !positive(auth) || auth > now + 60 || now - auth > 3600) {
     return failure('UNAUTHORIZED')
